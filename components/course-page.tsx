@@ -175,6 +175,22 @@ const BTN_PRIMARY = buttonVariants({ size: "sm" });
 /** The page header's controls (UI round 1b): 32px, the gear a quiet ghost icon button, Review a secondary button. */
 const HEAD_ICON_BTN = buttonVariants({ variant: "ghost", size: "icon" }) + " text-muted-foreground hover:text-foreground";
 const HEAD_BTN = buttonVariants({ variant: "secondary" });
+/** The wide class page's side panel collapsed (owner, 2026-11-28): one choice per device, for every class. */
+const PANEL_COLLAPSED_KEY = "lh:class-panel-collapsed";
+function readPanelCollapsed(): boolean {
+	try {
+		return globalThis.localStorage?.getItem(PANEL_COLLAPSED_KEY) === "1";
+	} catch {
+		return false;
+	}
+}
+function rememberPanelCollapsed(collapsed: boolean) {
+	try {
+		globalThis.localStorage?.setItem(PANEL_COLLAPSED_KEY, collapsed ? "1" : "0");
+	} catch {
+		// remembering is a convenience
+	}
+}
 /** A closed group's summary: a chevron instead of the browser's marker, the whole line a target. */
 const DETAILS_HEAD = "lh-touch flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden";
 /** Missed problems shown before "Show all" (owner, 2026-11-16). */
@@ -1112,6 +1128,17 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 	// The side panel always shows on a wide page; on a narrower one (1024) it is a toggle in the header, closed from the
 	// start: an empty class's files and skill map are its setup card's steps (new-class polish, 2026-11-25).
 	const [panelOpen, setPanelOpen] = useState(false);
+	// On a wide page the panel can be collapsed too (owner, 2026-11-28): the header's toggle hides it and the centre takes
+	// the room. Remembered on this device for every class, read after mount so the server render and the first client
+	// render agree.
+	const [panelCollapsed, setPanelCollapsed] = useState(false);
+	useEffect(() => setPanelCollapsed(readPanelCollapsed()), []);
+	const togglePanelCollapsed = () => {
+		const next = !panelCollapsed;
+		rememberPanelCollapsed(next);
+		setPanelCollapsed(next);
+	};
+	const [panelScrolled, setPanelScrolled] = useState(false);
 	const [dropping, setDropping] = useState(false);
 	const dragDepth = useRef(0);
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -1305,8 +1332,12 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 			e.stopPropagation();
 			dragDepth.current++;
 			setDropping(true);
-			// an empty class's setup card holds the drop zone: the panel stays as it is, so nothing moves under the drag
-			if (!setup) setPanelOpen(true);
+			// an empty class's setup card holds the drop zone: the panel stays as it is, so nothing moves under the drag. A
+			// collapsed wide panel shows for this visit only (the remembered choice stays).
+			if (!setup) {
+				setPanelOpen(true);
+				setPanelCollapsed(false);
+			}
 		},
 		onDragOver: (e: React.DragEvent) => {
 			if (!dragHasFiles(e)) return;
@@ -1448,10 +1479,16 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 				className={cn(
 					"lh-panel-in w-84 shrink-0 overflow-y-auto border-l border-border bg-background pt-[var(--lh-safe-top)] transition-colors duration-(--lh-duration-hover)",
 					"@max-6xl/class:absolute @max-6xl/class:inset-y-0 @max-6xl/class:right-0 @max-6xl/class:z-30 @max-6xl/class:shadow-(--lh-shadow-pop)",
-					panelOpen ? "block" : "hidden @6xl/class:block",
+					panelOpen ? "block" : "hidden",
+					panelCollapsed ? "@6xl/class:hidden" : "@6xl/class:block @6xl/class:scroll-pt-13",
 					dropping && "bg-raised/40",
 				)}
+				onScroll={(e) => setPanelScrolled(e.currentTarget.scrollTop > 0)}
 			>
+				{/* On a wide page, a band the height of the page header holds the collapse toggle (pinned over it below), so
+				    the panel's own controls scroll under the band and never under the button; a hairline once scrolled, like
+				    the page header. */}
+				<div aria-hidden className={cn("lh-drag sticky top-0 z-10 hidden h-13 border-b bg-background transition-colors duration-(--lh-duration-hover) @6xl/class:block", panelScrolled ? "border-border" : "border-transparent")} data-testid="class-panel-band" />
 				<ClassPanel
 					courseId={courseId}
 					courseTitle={data.course.title}
@@ -1481,6 +1518,20 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 					skills={data.skills.map((s) => ({ id: s.id, name: s.name }))}
 				/>
 			</aside>}
+			{/* The wide page's toggle (owner, 2026-11-28): the panel is in the layout, so this collapses it instead of opening a
+			    sheet. Pinned to the page's top-right corner, level with the header (over the panel's band when it is open), so
+			    it stays under the pointer when the centred header moves as the panel goes and comes. */}
+			{!bare && <button
+				type="button"
+				className={cn(HEAD_ICON_BTN, "lh-touch lh-no-drag absolute right-3 top-[calc(0.625rem+var(--lh-safe-top))] z-30 hidden @6xl/class:inline-flex", !panelCollapsed && "bg-raised text-foreground")}
+				aria-label={panelCollapsed ? "Show class files and settings" : "Hide class files and settings"}
+				title={panelCollapsed ? "Show class files and settings" : "Hide class files and settings"}
+				aria-pressed={!panelCollapsed}
+				data-testid="class-panel-collapse"
+				onClick={togglePanelCollapsed}
+			>
+				<PanelRightIcon strokeWidth={1.75} aria-hidden />
+			</button>}
 			<DeleteCourseDialog course={deleting ? { id: courseId, title: data.course.title } : null} onClose={() => setDeleting(false)} onDeleted={() => router.push("/")} />
 		</div>
 	);
