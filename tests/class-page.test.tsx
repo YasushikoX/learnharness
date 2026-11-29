@@ -201,6 +201,17 @@ describe("the class page body", () => {
 });
 
 describe("the class side panel", () => {
+	it("collapses on a wide page from the header, remembered on this device (owner, 2026-11-28)", () => {
+		const page = fs.readFileSync("components/course-page.tsx", "utf8");
+		// the wide toggle shows only where the panel sits in the layout; the 1024 sheet keeps its own toggle
+		assert.match(page, /"lh-touch lh-no-drag absolute right-3 [^"]*hidden @6xl\/class:inline-flex"[\s\S]*data-testid="class-panel-collapse"[\s\S]*onClick=\{togglePanelCollapsed\}/);
+		assert.match(page, /"lh-touch @6xl\/class:hidden"[\s\S]*data-testid="class-panel-toggle"/);
+		assert.match(page, /panelCollapsed \? "@6xl\/class:hidden" : "@6xl\/class:block @6xl\/class:scroll-pt-13"/);
+		assert.match(page, /data-testid="class-panel-band"/, "the panel's band holds the toggle; its controls scroll under the band, not the button");
+		assert.match(page, /const PANEL_COLLAPSED_KEY = "lh:class-panel-collapsed";/);
+		assert.match(page, /useEffect\(\(\) => setPanelCollapsed\(readPanelCollapsed\(\)\), \[\]\)/, "read after mount: server and first client render agree");
+	});
+
 	it("holds the files inline, the skill map, exam, starting point, pace, lecture notes and Delete class…", () => {
 		const html = panel();
 		assert.match(html, /data-testid="class-files"[\s\S]*Files[\s\S]*data-testid="material-mat_1"[\s\S]*Unit 3\.pdf[\s\S]*1 page/);

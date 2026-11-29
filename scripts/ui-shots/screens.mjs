@@ -219,6 +219,13 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(6, "class-files", "Class files in the side panel with the remove confirm open.", testId("class-files"));
 		await click(testId(`material-remove-cancel-${ids.material}`));
 		await page.waitForSelector(testId(`material-remove-confirm-${ids.material}`), { hidden: true });
+		// the wide page's side panel collapsed from the header (owner, 2026-11-28); shown again for the shots below
+		await page.evaluate(() => document.querySelector('[data-testid="class-page"] > .overflow-y-auto')?.scrollTo(0, 0));
+		await click(testId("class-panel-collapse"));
+		await page.waitForSelector(testId("class-side-panel"), { hidden: true });
+		await capture(65, "class-panel-collapsed", "The class page at 1440 with the side panel collapsed from the header's panel button.");
+		await click(testId("class-panel-collapse"));
+		await visible(testId("class-side-panel"));
 
 		await click(testId("coverage-toggle"));
 		await scroll(testId("course-coverage"), "center");
