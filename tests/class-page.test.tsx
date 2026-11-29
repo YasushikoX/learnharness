@@ -204,9 +204,14 @@ describe("the class side panel", () => {
 	it("collapses on a wide page from the header, remembered on this device (owner, 2026-11-28)", () => {
 		const page = fs.readFileSync("components/course-page.tsx", "utf8");
 		// the wide toggle shows only where the panel sits in the layout; the 1024 sheet keeps its own toggle
-		assert.match(page, /"lh-touch lh-no-drag absolute right-3 [^"]*hidden @6xl\/class:inline-flex"[\s\S]*data-testid="class-panel-collapse"[\s\S]*onClick=\{togglePanelCollapsed\}/);
+		assert.match(page, /"lh-touch lh-no-drag absolute right-\[calc\(0\.75rem\+var\(--lh-wco-right,0px\)\)\] [^"]*hidden @6xl\/class:inline-flex"[\s\S]*data-testid="class-panel-collapse"[\s\S]*onClick=\{togglePanelCollapsed\}/);
 		assert.match(page, /"lh-touch @6xl\/class:hidden"[\s\S]*data-testid="class-panel-toggle"/);
 		assert.match(page, /panelCollapsed \? "@6xl\/class:hidden" : "@6xl\/class:block @6xl\/class:scroll-pt-13"/);
+		// Windows' native window buttons (owner, 2026-11-29): the toggle sits left of them and the centre column keeps clear
+		// of them wherever the window's edge is its right edge
+		assert.match(page, /\[--lh-class-reserve:var\(--lh-wco-right,0px\)\]/);
+		assert.match(page, /panelCollapsed \? "@6xl\/class:\[--lh-class-reserve:calc\(var\(--lh-wco-right,0px\)\+min\(var\(--lh-wco-right,0px\),3\.5rem\)\)\]" : "@6xl\/class:\[--lh-class-reserve:0px\]"/);
+		assert.match(page, /<header className=\{cn\("[^"]*pr-\(--lh-class-reserve\)/);
 		assert.match(page, /data-testid="class-panel-band"/, "the panel's band holds the toggle; its controls scroll under the band, not the button");
 		assert.match(page, /const PANEL_COLLAPSED_KEY = "lh:class-panel-collapsed";/);
 		assert.match(page, /useEffect\(\(\) => setPanelCollapsed\(readPanelCollapsed\(\)\), \[\]\)/, "read after mount: server and first client render agree");
