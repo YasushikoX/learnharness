@@ -1366,10 +1366,22 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		// the page's own width keeps the panel always shown when there is room (1440) and a header toggle below that (1024).
 		<div className="@container/class relative flex h-dvh min-w-0" data-testid="class-page" {...dropHandlers}>
 			{files.node}
-			<div ref={scrollRef} className="relative min-w-0 flex-1 overflow-y-auto" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}>
+			{/* Windows draws its minimise / maximise / close buttons over the top-right corner (--lh-wco-right is their width,
+			    0 elsewhere; app/globals.css). The centre column keeps clear of them wherever the window's edge is its right
+			    edge: always at 1024 (the panel is a sheet), and on a wide page with the panel collapsed, where the panel
+			    toggle sits left of them too. min(wco, 3.5rem) is the toggle's room on Windows and 0 on macOS and the web,
+			    where the toggle already clears the centred header (owner, 2026-11-29). */}
+			<div
+				ref={scrollRef}
+				className={cn(
+					"relative min-w-0 flex-1 overflow-y-auto [--lh-class-reserve:var(--lh-wco-right,0px)]",
+					panelCollapsed ? "@6xl/class:[--lh-class-reserve:calc(var(--lh-wco-right,0px)+min(var(--lh-wco-right,0px),3.5rem))]" : "@6xl/class:[--lh-class-reserve:0px]",
+				)}
+				onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+			>
 				{/* A solid band (UI round 1b, SPEC §8): content scrolling under the sticky header no longer shows through it. UI
 				    round 2: a bottom hairline once the page has scrolled, so content never shears against empty space. */}
-				<header className={cn("lh-drag sticky top-0 z-10 border-b bg-background pb-2 pt-[calc(0.5rem+var(--lh-safe-top))] transition-colors duration-(--lh-duration-hover)", scrolled ? "border-border" : "border-transparent")}>
+				<header className={cn("lh-drag sticky top-0 z-10 border-b bg-background pb-2 pr-(--lh-class-reserve) pt-[calc(0.5rem+var(--lh-safe-top))] transition-colors duration-(--lh-duration-hover)", scrolled ? "border-border" : "border-transparent")}>
 					{/* the same column and padding as the page below, so the title lines up with the content (owner, 2026-11-16) */}
 					<div className="mx-auto flex min-h-9 max-w-5xl items-center gap-3 px-6">
 						<SidebarToggle />
@@ -1406,6 +1418,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						</span>
 					</div>
 				</header>
+				<div className="pr-(--lh-class-reserve)">
 				<div className="mx-auto max-w-5xl px-6 pb-16 pt-4">
 					{learnSkill && (
 						<LearnPaceDialog
@@ -1469,6 +1482,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						/>
 					</WeightEditContext.Provider>
 				</div>
+				</div>
 			</div>
 			{/* At 1024 the open panel is a sheet over the page (UI round 8, SPEC §9; pushing would leave the centre about
 			    430px with the sidebar open, and the cards truncated): this transparent layer takes the click outside. */}
@@ -1520,10 +1534,11 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 			</aside>}
 			{/* The wide page's toggle (owner, 2026-11-28): the panel is in the layout, so this collapses it instead of opening a
 			    sheet. Pinned to the page's top-right corner, level with the header (over the panel's band when it is open), so
-			    it stays under the pointer when the centred header moves as the panel goes and comes. */}
+			    it stays under the pointer when the centred header moves as the panel goes and comes; on Windows just left of
+			    the native window buttons (owner, 2026-11-29: it was hidden behind them). */}
 			{!bare && <button
 				type="button"
-				className={cn(HEAD_ICON_BTN, "lh-touch lh-no-drag absolute right-3 top-[calc(0.625rem+var(--lh-safe-top))] z-30 hidden @6xl/class:inline-flex", !panelCollapsed && "bg-raised text-foreground")}
+				className={cn(HEAD_ICON_BTN, "lh-touch lh-no-drag absolute right-[calc(0.75rem+var(--lh-wco-right,0px))] top-[calc(0.625rem+var(--lh-safe-top))] z-30 hidden @6xl/class:inline-flex", !panelCollapsed && "bg-raised text-foreground")}
 				aria-label={panelCollapsed ? "Show class files and settings" : "Hide class files and settings"}
 				title={panelCollapsed ? "Show class files and settings" : "Hide class files and settings"}
 				aria-pressed={!panelCollapsed}

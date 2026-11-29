@@ -226,6 +226,48 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(65, "class-panel-collapsed", "The class page at 1440 with the side panel collapsed from the header's panel button.");
 		await click(testId("class-panel-collapse"));
 		await visible(testId("class-side-panel"));
+		// Windows draws its minimise / maximise / close buttons over the top-right corner (owner, 2026-11-29: the panel
+		// toggle was hidden behind them). Simulated here: their width in --lh-wco-right (what Chromium's titlebar-area env
+		// gives the app) and a red box where Windows draws them (about 138 × 32). Nothing in the class header may sit under
+		// the box, at 1440 with the panel open or collapsed, or at 1024.
+		if (theme === "dark") {
+			await page.evaluate(() => {
+				document.documentElement.style.setProperty("--lh-wco-right", "138px");
+				const box = document.createElement("div");
+				box.id = "lh-fake-window-buttons";
+				Object.assign(box.style, { position: "fixed", top: "0", right: "0", width: "138px", height: "32px", background: "rgba(255, 0, 0, 0.35)", zIndex: "9999", pointerEvents: "none" });
+				document.body.append(box);
+			});
+			const clearOfWindowButtons = async where => {
+				const covered = await page.evaluate(() => {
+					const box = document.getElementById("lh-fake-window-buttons").getBoundingClientRect();
+					return ["class-panel-collapse", "class-panel-toggle", "course-review-button", "course-progress", "course-title"].filter(id => {
+						const el = document.querySelector(`[data-testid="${id}"]`);
+						const r = el?.getBoundingClientRect();
+						return r && r.width > 0 && r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+					});
+				});
+				if (covered.length) throw new Error(`Under the Windows window buttons (${where}): ${covered.join(", ")}`);
+			};
+			await clearOfWindowButtons("1440, panel open");
+			await capture(66, "class-windows-buttons", "Windows (simulated window buttons in red): the panel toggle sits left of them, over the open panel's band.");
+			await click(testId("class-panel-collapse"));
+			await page.waitForSelector(testId("class-side-panel"), { hidden: true });
+			await clearOfWindowButtons("1440, panel collapsed");
+			await capture(67, "class-windows-buttons-collapsed", "Windows, panel collapsed: the toggle left of the window buttons, the header clear of both.");
+			await click(testId("class-panel-collapse"));
+			await visible(testId("class-side-panel"));
+			await page.setViewport(narrow);
+			await settle();
+			await clearOfWindowButtons("1024");
+			await capture(68, "class-windows-buttons-1024", "Windows at 1024 × 768: Review and the panel button clear of the window buttons.");
+			await page.setViewport(desktop);
+			await settle();
+			await page.evaluate(() => {
+				document.documentElement.style.removeProperty("--lh-wco-right");
+				document.getElementById("lh-fake-window-buttons")?.remove();
+			});
+		}
 
 		await click(testId("coverage-toggle"));
 		await scroll(testId("course-coverage"), "center");
