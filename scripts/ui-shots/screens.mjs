@@ -248,6 +248,13 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 					});
 				});
 				if (covered.length) throw new Error(`Under the Windows window buttons (${where}): ${covered.join(", ")}`);
+				// only the header's controls make room (owner, 2026-11-29): the title and the content keep their place
+				const lefts = () => page.evaluate(() => ["course-title", "course-overview"].map(id => Math.round(document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().left ?? -1)));
+				const withButtons = await lefts();
+				await page.evaluate(() => document.documentElement.style.setProperty("--lh-wco-right", "0px"));
+				const without = await lefts();
+				await page.evaluate(() => document.documentElement.style.setProperty("--lh-wco-right", "138px"));
+				if (withButtons.join() !== without.join()) throw new Error(`The class page moved for the Windows window buttons (${where}): title and content left ${without} → ${withButtons}`);
 			};
 			await clearOfWindowButtons("1440, panel open");
 			await capture(66, "class-windows-buttons", "Windows (simulated window buttons in red): the panel toggle sits left of them, over the open panel's band.");
