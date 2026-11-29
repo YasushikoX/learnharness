@@ -1153,6 +1153,15 @@ html.lh-native-ink body > *:not([data-testid="sketch-view"]) {
 .lh-electron .lh-wco-gutter {
 	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));
 }
+/* The class page's header row (components/course-page.tsx): it keeps the
+   content's centred 64rem column, so the title lines up with the page, and
+   only its right padding grows so the controls at its end stop short of the
+   window buttons: by the reserve, less the margin the centring already
+   leaves (100cqw is the class page; the column is that whole width whenever
+   the reserve is not 0). macOS and the web: the reserve is 0, plain px-6. */
+.lh-class-head-row {
+	padding-right: max(1.5rem, calc(var(--lh-class-reserve, 0px) + 0.5rem - max(0px, (100cqw - 64rem) / 2)));
+}
 .lh-electron .lh-wco-floating {
 	right: calc(0.5rem + var(--lh-wco-right, 0px));
 	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px)));

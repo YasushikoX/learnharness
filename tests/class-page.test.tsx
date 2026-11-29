@@ -211,7 +211,10 @@ describe("the class side panel", () => {
 		// of them wherever the window's edge is its right edge
 		assert.match(page, /\[--lh-class-reserve:var\(--lh-wco-right,0px\)\]/);
 		assert.match(page, /panelCollapsed \? "@6xl\/class:\[--lh-class-reserve:calc\(var\(--lh-wco-right,0px\)\+min\(var\(--lh-wco-right,0px\),3\.5rem\)\)\]" : "@6xl\/class:\[--lh-class-reserve:0px\]"/);
-		assert.match(page, /<header className=\{cn\("[^"]*pr-\(--lh-class-reserve\)/);
+		// only the header's controls make room: the title and the content keep their column
+		assert.match(page, /<div className="lh-class-head-row mx-auto flex min-h-9 max-w-5xl/);
+		assert.doesNotMatch(page, /pr-\(--lh-class-reserve\)/);
+		assert.match(fs.readFileSync("app/globals.css", "utf8"), /\.lh-class-head-row \{\s*padding-right: max\(1\.5rem, calc\(var\(--lh-class-reserve, 0px\) \+ 0\.5rem - max\(0px, \(100cqw - 64rem\) \/ 2\)\)\);/);
 		assert.match(page, /data-testid="class-panel-band"/, "the panel's band holds the toggle; its controls scroll under the band, not the button");
 		assert.match(page, /const PANEL_COLLAPSED_KEY = "lh:class-panel-collapsed";/);
 		assert.match(page, /useEffect\(\(\) => setPanelCollapsed\(readPanelCollapsed\(\)\), \[\]\)/, "read after mount: server and first client render agree");

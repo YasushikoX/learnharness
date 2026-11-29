@@ -1367,10 +1367,11 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		<div className="@container/class relative flex h-dvh min-w-0" data-testid="class-page" {...dropHandlers}>
 			{files.node}
 			{/* Windows draws its minimise / maximise / close buttons over the top-right corner (--lh-wco-right is their width,
-			    0 elsewhere; app/globals.css). The centre column keeps clear of them wherever the window's edge is its right
-			    edge: always at 1024 (the panel is a sheet), and on a wide page with the panel collapsed, where the panel
-			    toggle sits left of them too. min(wco, 3.5rem) is the toggle's room on Windows and 0 on macOS and the web,
-			    where the toggle already clears the centred header (owner, 2026-11-29). */}
+			    0 elsewhere; app/globals.css). --lh-class-reserve is the room the header's controls leave them wherever the
+			    window's edge is this column's right edge: always at 1024 (the panel is a sheet), and on a wide page with the
+			    panel collapsed, where the panel toggle sits left of them too. min(wco, 3.5rem) is the toggle's room on Windows
+			    and 0 on macOS and the web. Only the header's controls make room (.lh-class-head-row); the title and the page's
+			    content keep their column (owner, 2026-11-29). */}
 			<div
 				ref={scrollRef}
 				className={cn(
@@ -1381,9 +1382,9 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 			>
 				{/* A solid band (UI round 1b, SPEC §8): content scrolling under the sticky header no longer shows through it. UI
 				    round 2: a bottom hairline once the page has scrolled, so content never shears against empty space. */}
-				<header className={cn("lh-drag sticky top-0 z-10 border-b bg-background pb-2 pr-(--lh-class-reserve) pt-[calc(0.5rem+var(--lh-safe-top))] transition-colors duration-(--lh-duration-hover)", scrolled ? "border-border" : "border-transparent")}>
+				<header className={cn("lh-drag sticky top-0 z-10 border-b bg-background pb-2 pt-[calc(0.5rem+var(--lh-safe-top))] transition-colors duration-(--lh-duration-hover)", scrolled ? "border-border" : "border-transparent")}>
 					{/* the same column and padding as the page below, so the title lines up with the content (owner, 2026-11-16) */}
-					<div className="mx-auto flex min-h-9 max-w-5xl items-center gap-3 px-6">
+					<div className="lh-class-head-row mx-auto flex min-h-9 max-w-5xl items-center gap-3 px-6">
 						<SidebarToggle />
 						{titleField("min-w-0 flex-1")}
 						{/* One quiet group (UI round 1b): the known count as meta text, then 32px controls 8px apart. */}
@@ -1418,7 +1419,6 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						</span>
 					</div>
 				</header>
-				<div className="pr-(--lh-class-reserve)">
 				<div className="mx-auto max-w-5xl px-6 pb-16 pt-4">
 					{learnSkill && (
 						<LearnPaceDialog
@@ -1481,7 +1481,6 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 							}}
 						/>
 					</WeightEditContext.Provider>
-				</div>
 				</div>
 			</div>
 			{/* At 1024 the open panel is a sheet over the page (UI round 8, SPEC §9; pushing would leave the centre about
