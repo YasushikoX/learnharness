@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, InfoIcon, LockIcon, PanelRightIcon, PencilIcon } from "lucide-react";
 import {
 	COURSE_MODE_LABEL,
+	DEPTH_LABELS,
 	courseProgressPercent,
 	dayLabel,
 	STANCE_LABELS,
@@ -29,6 +30,7 @@ import {
 	type CourseMode,
 	type CourseSkillView,
 	type CourseView,
+	type Depth,
 	type DraftSkill,
 	type Pace,
 	type PlanNodeStatus,
@@ -45,6 +47,7 @@ import { Hint } from "@/components/ui/hint";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
 import { ExamPlanSection, WeightEditContext, WeightEditor, WeightNote } from "@/components/exam-plan";
 import { SkillMap } from "@/components/skill-map";
+import { DepthEditor, DepthPill, DepthUndoNote, SkillDepthContext, useSkillDepthEdits } from "@/components/skill-depth";
 import { SidebarToggle } from "@/components/sidebar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -308,6 +311,7 @@ function SkillRow({
 				)}
 				{!skill.learned && skill.missing.length > 0 && <LockIcon role="img" aria-label="locked" data-testid={`skill-lock-${skill.id}`} className="size-3.5 shrink-0 text-muted-foreground" />}
 				{isDue(skill, now) && <DueChip />}
+				<DepthPill skill={skill} />
 				<span className="w-24 shrink-0">
 					<UnderstandingBar skill={skill} now={now} className="mt-0" />
 				</span>
@@ -375,6 +379,7 @@ function SkillRow({
 							)}
 						</p>
 					)}
+					<DepthEditor skill={skill} />
 					<WeightEditor skill={skill} />
 					<SkillTerms skillId={skill.id} />
 					<div className="max-h-[2.6rem] overflow-hidden [&_p]:line-clamp-2" data-testid={`skill-statement-${skill.id}`}>
@@ -1238,6 +1243,19 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		},
 		[courseId, refresh],
 	);
+	// How deep the class needs a skill (class redesign phase 1, S5): the learner's own entry, with an Undo note.
+	const depthEdits = useSkillDepthEdits(courseId, () => void refresh(), setError);
+	const depthApi = useMemo(
+		() => ({
+			course: { ...(data.course.skillDepths ? { skillDepths: data.course.skillDepths } : {}), ...(data.course.material ? { material: data.course.material } : {}) },
+			set: (skillId: string, depth: Depth | null) => {
+				const name = data.skills.find((s) => s.id === skillId)?.name ?? "The skill";
+				void depthEdits.set(skillId, depth, depth ? `${name} is now needed at ${DEPTH_LABELS[depth]}.` : `${name} follows the exams again.`);
+			},
+			busy: depthEdits.busy,
+		}),
+		[data.course.skillDepths, data.course.material, data.skills, depthEdits],
+	);
 	// The sidebar's Today opens a lesson's pace dialog through ?learn=<skill id>.
 	const wantedLearn = useSearchParams().get("learn");
 	useEffect(() => {
@@ -1433,6 +1451,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						/>
 					)}
 					<WeightEditContext.Provider value={(id, w) => void editWeight(id, w)}>
+					<SkillDepthContext.Provider value={depthApi}>
+						{depthEdits.last && <DepthUndoNote label={depthEdits.last.label} busy={depthEdits.busy} onUndo={() => void depthEdits.undo()} onDismiss={depthEdits.dismiss} />}
 						<CourseBody
 							data={data}
 							busy={busy}
@@ -1480,6 +1500,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 								approveLeaving: () => void call(`/api/courses/${courseId}/approve`, { leaveUnassigned: true }),
 							}}
 						/>
+					</SkillDepthContext.Provider>
 					</WeightEditContext.Provider>
 				</div>
 			</div>

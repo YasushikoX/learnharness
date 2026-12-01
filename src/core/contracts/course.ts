@@ -10,7 +10,7 @@
  * stored. Pure types + tiny pure helpers.
  */
 
-import type { ExamConditions, SkillDepths } from "../depth.ts";
+import type { Depth, ExamConditions, SkillDepths } from "../depth.ts";
 import type { LessonLanguage } from "../language.ts";
 import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
@@ -392,6 +392,10 @@ export interface CourseSkillView {
 	weightReason?: string;
 	/** WP11: the learner asked to focus on it (first in Next up) or to skip it (left out of every pick). */
 	focus?: "focus" | "skip";
+	/** Class redesign phase 1: the deepest depth the learner has shown with a clean, unaided event (core/depth.ts
+	 *  `depthShown`; never above the event's own depth). Absent = none shown yet, or an older server; the page then shows
+	 *  nothing. */
+	depthShown?: Depth;
 	priority: number;
 	/** What its last finished lesson said the learner showed and should practice (the finish_lesson summary). */
 	lessonNote?: { summary: string; at: string; chatId: string };

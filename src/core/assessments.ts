@@ -29,6 +29,7 @@
  */
 
 import type { ExamConditions, SkillDepths } from "./depth.ts";
+import { readConditions, readSkillDepths } from "./depth-edit.ts";
 import { daysUntil, examDateLabel, parseExamDate } from "./exam-plan.ts";
 import type { ProposedLecture } from "./lectures.ts";
 
@@ -155,6 +156,8 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 	const date = raw.date === undefined ? undefined : parseExamDate(raw.date);
 	const source: AssessmentSource = raw.source === "syllabus" || raw.source === "chat" ? raw.source : "manual";
 	const cite = cleanLine(raw.cite, CITE_MAX);
+	const skillDepths = readSkillDepths(raw.skillDepths);
+	const conditions = readConditions(raw.conditions);
 	return {
 		id: raw.id,
 		kind,
@@ -166,6 +169,8 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 		source,
 		updatedAt: raw.updatedAt,
 		...(cite ? { cite } : {}),
+		...(Object.keys(skillDepths).length > 0 ? { skillDepths } : {}),
+		...(conditions ? { conditions } : {}),
 	};
 }
 

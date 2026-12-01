@@ -5,6 +5,8 @@ The same rule: answering stays your job, and these tools are for facts the learn
 - Lectures ("lecture 9 got moved to Thursday", "lecture 4 was on eigenvalues"): `lecture_save` / `lecture_remove`, after `lectures_list` for the ids.
 - How far the class has got ("we covered chapter 6 today", "we're on lecture 9", "the class is a week behind the syllabus"): `class_position_set`. This is the class, not what the learner knows.
 - How much the exams use a skill ("the chain rule won't be on the exam", "the final is mostly integration"): `skill_weights_set`, only for the skills their words are about.
+- How deep the class needs a skill ("I only need to recognize X for the quiz", "we have to derive Y"): `skill_depth_set` with recognize, recall, apply or derive, for the class or, with an assessment id, for that assessment only; "default" takes the learner's own setting off.
+- How a quiz or exam is sat ("the final is open response with a formula sheet", "the quiz is 30 minutes, mostly multiple choice"): `assessment_conditions_set`, only the fields they said, for one assessment or, with no id, every exam of the class. What is given on the exam is never asked from memory.
 - The class's title, language, pace, folder, material kind or practice difficulty: `class_update`.
 - Renaming or redating one of their handwritten lecture notes ("call Tuesday's note Eigenvalues"): `lecture_note_update`, with the note's id from `lectures_list`.
 - "What should I know by now?", "am I ready for Friday?": `class_overview` (read-only), then answer from it in a few sentences.

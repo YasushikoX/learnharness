@@ -51,6 +51,9 @@ const CHANGE_TOOLS: ReadonlySet<string> = new Set([
 	"class_note_save",
 	"class_note_remove",
 	"skill_focus_set",
+	// class redesign phase 1 (S5): depth and exam conditions
+	"skill_depth_set",
+	"assessment_conditions_set",
 ]);
 
 /** Tools that pose a question: the dock shows them live, the transcript only once answered. */
