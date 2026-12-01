@@ -64,6 +64,12 @@ export const ASK_TOOL_NAMES = Object.freeze([
 	// WP9 review 1, finding 13: taking back a self-report; renaming or redating a lecture note (when the class has notes)
 	"self_report_retract",
 	"lecture_note_update",
+	// WP11: how the class is taught (its teaching notes; material and difficulty ride class_update) and what is taught
+	"class_notes_list",
+	"class_note_save",
+	"class_note_remove",
+	"skill_focus_set",
+	"skill_map_redraft",
 ] as const);
 
 export interface AskAgentContext {

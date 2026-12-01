@@ -53,6 +53,9 @@ import {
 } from "../../core/assessments.ts";
 import type { Tombstone } from "../../core/assessments.ts";
 import type { AssessmentReadiness, ClassPosition, ClearedPosition, Lecture, LectureView, StandingView } from "../../core/lectures.ts";
+import { CLASS_MATERIALS, MATERIAL_LABELS, modeLabel, NOTE_TEXT_MAX, TEACHING_NOTE_MODES, type TeachingNote, type TeachingNoteChange, type TeachingNoteMode } from "../../core/class-notes.ts";
+import { DIFFICULTIES } from "../../core/difficulty.ts";
+import type { SkillFocusState } from "../../core/skill-focus.ts";
 import { daysUntil } from "../../core/exam-plan.ts";
 
 /** "Friday 27 Nov" for the question the agent asks. */
@@ -76,12 +79,19 @@ export const CLASS_UPDATE_TOOL = "class_update";
 export const CLASS_OVERVIEW_TOOL = "class_overview";
 export const SELF_REPORT_RETRACT_TOOL = "self_report_retract";
 export const LECTURE_NOTE_UPDATE_TOOL = "lecture_note_update";
+// WP11: how the class is taught and what is taught
+export const CLASS_NOTES_LIST_TOOL = "class_notes_list";
+export const CLASS_NOTE_SAVE_TOOL = "class_note_save";
+export const CLASS_NOTE_REMOVE_TOOL = "class_note_remove";
+export const SKILL_FOCUS_TOOL = "skill_focus_set";
+export const SKILL_MAP_REDRAFT_TOOL = "skill_map_redraft";
 
 /** The tools whose result carries a change card (and an Undo). */
-export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL];
+export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL, CLASS_NOTE_SAVE_TOOL, CLASS_NOTE_REMOVE_TOOL, SKILL_FOCUS_TOOL];
 
-/** The class settings Short question may change (one tool, a typed field). */
-export const CLASS_FIELDS = ["title", "language", "pace", "folder"] as const;
+/** The class settings Short question may change (one tool, a typed field). WP11: how the class is taught (its material
+ *  kind and its practice difficulty) joined the four. */
+export const CLASS_FIELDS = ["title", "language", "pace", "folder", "material", "difficulty"] as const;
 export type ClassField = (typeof CLASS_FIELDS)[number];
 
 /** A skill's weight entry as stored (null: none, so it counts as 1). */
@@ -141,7 +151,10 @@ export type ClassChange =
 	| { kind: "weights"; courseId: string; before: Record<string, WeightEntry>; after: Record<string, WeightEntry>; names: Record<string, string> }
 	| { kind: "setting"; courseId: string; field: ClassField; before: string | null; after: string | null }
 	| { kind: "self-report-retract"; courseId: string; before: SelfReport[]; after: Array<SelfReport | Tombstone>; skillNames: string[] }
-	| { kind: "note"; courseId: string; noteId: string; before: NoteFields; after: NoteFields };
+	| { kind: "note"; courseId: string; noteId: string; before: NoteFields; after: NoteFields }
+	// WP11
+	| TeachingNoteChange
+	| { kind: "focus"; courseId: string; before: Record<string, SkillFocusState | null>; after: Record<string, SkillFocusState | null>; names: Record<string, string> };
 
 /** What a save may carry (fields present = fields changed). */
 export interface ClassFactsSaveInput {
@@ -197,6 +210,17 @@ export interface ClassFactsPort {
 	retractSelfReport?(skillIds: string[]): Out;
 	notes?(): Array<{ id: string; title: string; date: string }>;
 	updateNote?(noteId: string, input: { title?: string; date?: string }): Out;
+	// WP11: the class's teaching notes, focus / skip, and a skill-map re-draft with the learner's instruction
+	teachingNotes?(): TeachingNote[];
+	saveTeachingNote?(id: string | undefined, input: { text?: string; mode?: TeachingNoteMode | null }): Out;
+	removeTeachingNote?(id: string): Out;
+	setFocus?(edits: Record<string, SkillFocusState | null>): Out;
+	redraft?(instruction: string): { ok: true } | { ok: false; error: string };
+}
+
+/** WP11: the port a teaching session's `class_note_save` writes through (bound to the session and its mode). */
+export interface SessionNotePort {
+	save(input: { text: string; onlyThisMode: boolean }): Out;
 }
 
 function text(t: string, details?: unknown): AgentToolResult<unknown> {
@@ -241,6 +265,13 @@ function changeLine(change: ClassChange): string {
 			return `Taken back what the learner had said about ${change.skillNames.join(", ")} (${change.before.length} report${change.before.length === 1 ? "" : "s"}). ${CARD}`;
 		case "note":
 			return `Changed the lecture note: "${change.before.title}", ${dateWithWeekday(change.before.date)} → "${change.after.title}", ${dateWithWeekday(change.after.date)}. ${CARD}`;
+		case "teaching-note": {
+			const n = change.after ?? change.before!;
+			const verb = change.action === "added" ? "Saved to the class's teaching notes" : change.action === "updated" ? "Changed the teaching note" : "Removed the teaching note";
+			return `${verb}: "${n.text}"${n.mode ? ` (${modeLabel(n.mode)})` : ""}. Later sessions of the class follow it; open ones get it on their next turn. ${CARD}`;
+		}
+		case "focus":
+			return `Set: ${Object.entries(change.after).map(([id, s]) => `${change.names[id] ?? id} ${s === "skip" ? "skipped" : s === "focus" ? "first" : "back to normal"}`).join(", ")}. ${CARD}`;
 	}
 }
 
@@ -310,8 +341,8 @@ const weightsInput = Type.Object({
 });
 
 const updateInput = Type.Object({
-	field: Type.String({ enum: [...CLASS_FIELDS], description: "title, language (en or nb), pace (thorough, efficient or crash) or folder (a sidebar folder name)" }),
-	value: Type.Union([Type.String(), Type.Null()], { description: "The new value; null only for pace (back to the default) or folder (out of its folder)" }),
+	field: Type.String({ enum: [...CLASS_FIELDS], description: `title, language (en or nb), pace (thorough, efficient or crash), folder (a sidebar folder name), material (what the class is mostly made of: ${CLASS_MATERIALS.map((m) => `${m} = ${MATERIAL_LABELS[m].toLowerCase()}`).join(", ")}) or difficulty (its practice problems: ${DIFFICULTIES.map((d) => d.id).join(", ")})` }),
+	value: Type.Union([Type.String(), Type.Null()], { description: "The new value; null only for pace, material or difficulty (back to the default) or folder (out of its folder)" }),
 });
 
 const retractInput = Type.Object({
@@ -322,6 +353,26 @@ const noteUpdateInput = Type.Object({
 	noteId: Type.String({ description: "The lecture note's id, from lectures_list" }),
 	title: Type.Optional(Type.String({ description: "Its new title, as the learner says it" })),
 	date: Type.Optional(Type.String({ description: `Its new date, ${DATE_WORDS}` })),
+});
+
+const noteSaveInput = Type.Object({
+	id: Type.Optional(Type.String({ description: "The id of the note to change, from class_notes_list. Leave out to add one." })),
+	text: Type.Optional(Type.String({ maxLength: NOTE_TEXT_MAX, description: "How the learner wants the class taught, in their words, short (required to add)." })),
+	mode: Type.Optional(Type.String({ enum: ["all", ...TEACHING_NOTE_MODES], description: "Which sessions follow it: all (default), learn (lessons only), practice or review." })),
+});
+
+const noteRemoveInput = Type.Object({ id: Type.String({ description: "The id from class_notes_list" }) });
+
+const focusInput = Type.Object({
+	skillIds: Type.Array(Type.String(), { minItems: 1, description: "The skill ids their words are about" }),
+	state: Type.String({ enum: ["focus", "skip", "normal"], description: "focus: first in Next up · skip: left out of every lesson, practice and review pick · normal: undo either" }),
+});
+
+const redraftInput = Type.Object({ instruction: Type.String({ description: "What the learner wants taught or changed in the map, in their words" }) });
+
+const sessionNoteInput = Type.Object({
+	text: Type.String({ maxLength: NOTE_TEXT_MAX, description: "The learner's feedback on how this class is taught, in their words, short" }),
+	onlyThisKindOfSession: Type.Optional(Type.Boolean({ description: "true only when they said it is about this kind of session (only lessons, only practice)" })),
 });
 
 function lectureLine(l: LectureView, names: ReadonlyMap<string, string>, files: Readonly<Record<string, string>>, position: StandingView["position"]): string {
@@ -583,7 +634,7 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 			name: CLASS_UPDATE_TOOL,
 			label: CLASS_UPDATE_TOOL,
 			description:
-				"Change one class setting when the learner asks: its title, its language (en or nb: what the next skill-map draft and new sessions are written in), its default pace (thorough, efficient or crash), or its sidebar folder. One field per call.",
+				"Change one class setting when the learner asks: its title, its language (en or nb: what the next skill-map draft and new sessions are written in), its default pace (thorough, efficient or crash), its sidebar folder, what the class is mostly made of (material: reasoning, memorization or mixed: \"this class is mostly memorizing names\"), or its practice difficulty (short, medium, long or exam). One field per call.",
 			parameters: updateInput,
 			execute: async (_id, input: Static<typeof updateInput>) => {
 				if (!(CLASS_FIELDS as readonly string[]).includes(input.field)) return refuse(`Not changed: "${input.field}" is not a class setting Short question can change (${CLASS_FIELDS.join(", ")}).`);
@@ -670,5 +721,94 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 		} satisfies AgentTool<typeof noteUpdateInput>;
 	}
 
+	// ─── WP11: how the class is taught, and what is taught ─────────────────
+	const { teachingNotes, saveTeachingNote, removeTeachingNote, setFocus, redraft } = port;
+	if (teachingNotes && saveTeachingNote && removeTeachingNote) {
+		tools[CLASS_NOTES_LIST_TOOL] = {
+			name: CLASS_NOTES_LIST_TOOL,
+			label: CLASS_NOTES_LIST_TOOL,
+			description: "List the class's teaching notes (how the learner wants this class taught) with their ids. Call it before changing or removing one.",
+			parameters: listInput,
+			execute: async () => {
+				const all = teachingNotes();
+				return text(all.length > 0 ? `Teaching notes:\n${all.map((n) => `- [${n.id}] ${JSON.stringify(n.text)}${n.mode ? ` (${modeLabel(n.mode)})` : ""} · from ${n.source}`).join("\n")}` : "The class has no teaching notes yet.");
+			},
+		} satisfies AgentTool<typeof listInput>;
+		tools[CLASS_NOTE_SAVE_TOOL] = {
+			name: CLASS_NOTE_SAVE_TOOL,
+			label: CLASS_NOTE_SAVE_TOOL,
+			description:
+				"Save how the learner wants THIS class taught, as one of its teaching notes (\"no analogies in this class\", \"give me the answer when I say I don't know\", \"more worked examples in lessons\"), or change one by id. Every later session of the class follows it over the learner's general profile; open sessions get it on their next turn. Write it in the learner's own words, short and specific. Not for one-off questions or facts about the class.",
+			parameters: noteSaveInput,
+			execute: async (_id, input: Static<typeof noteSaveInput>) => {
+				if (input.id !== undefined && !teachingNotes().some((n) => n.id === input.id)) return refuse(`No teaching note has the id "${input.id}". Call class_notes_list for the ids.`);
+				if (input.id === undefined && !input.text?.trim()) return refuse("Give the note's text.");
+				const mode = input.mode === undefined ? undefined : input.mode === "all" ? null : (input.mode as TeachingNoteMode);
+				const out = saveTeachingNote(input.id, { ...(input.text !== undefined ? { text: input.text } : {}), ...(mode !== undefined ? { mode } : {}) });
+				if (!out.ok) return refuse(`Not saved: ${out.error}.`);
+				return text(changeLine(out.change), { change: out.change });
+			},
+		} satisfies AgentTool<typeof noteSaveInput>;
+		tools[CLASS_NOTE_REMOVE_TOOL] = {
+			name: CLASS_NOTE_REMOVE_TOOL,
+			label: CLASS_NOTE_REMOVE_TOOL,
+			description: "Remove one of the class's teaching notes the learner takes back (\"forget the note about analogies\"), by its id from class_notes_list.",
+			parameters: noteRemoveInput,
+			execute: async (_id, input: Static<typeof noteRemoveInput>) => {
+				const out = removeTeachingNote(input.id);
+				if (!out.ok) return refuse(`Not removed: ${out.error}. Call class_notes_list for the ids.`);
+				return text(changeLine(out.change), { change: out.change });
+			},
+		} satisfies AgentTool<typeof noteRemoveInput>;
+	}
+	if (setFocus && port.hasSkills()) {
+		tools[SKILL_FOCUS_TOOL] = {
+			name: SKILL_FOCUS_TOOL,
+			label: SKILL_FOCUS_TOOL,
+			description:
+				"Change WHAT this class teaches, per skill, when the learner says so: focus (it comes first in Next up: \"start with integration\"), skip (never in Next up, lessons, practice or reviews of this class until un-skipped: \"skip the proofs, they're not on our exam\"), or normal (undo either). Skill ids from assessments_list or lectures_list. Skipping never marks a skill as known; what builds on it stays locked.",
+			parameters: focusInput,
+			execute: async (_id, input: Static<typeof focusInput>) => {
+				const edits: Record<string, SkillFocusState | null> = {};
+				for (const id of input.skillIds) edits[id] = input.state === "normal" ? null : (input.state as SkillFocusState);
+				const out = setFocus(edits);
+				if (!out.ok) return refuse(`Not changed: ${out.error}. Call assessments_list for the skill ids.`);
+				return text(changeLine(out.change), { change: out.change });
+			},
+		} satisfies AgentTool<typeof focusInput>;
+	}
+	if (redraft) {
+		tools[SKILL_MAP_REDRAFT_TOOL] = {
+			name: SKILL_MAP_REDRAFT_TOOL,
+			label: SKILL_MAP_REDRAFT_TOOL,
+			description:
+				"When the learner wants a topic taught that the class's skill map does not have (\"I want to learn Fourier series too\"), or wants the map changed in another way they describe, start a re-draft of the skill map with their instruction. It runs in the background; the new map waits for their approval under \"Skill map\" on the class page (you cannot approve it). Tell them that in one sentence. For a skill the map already has, use skill_focus_set instead.",
+			parameters: redraftInput,
+			execute: async (_id, input: Static<typeof redraftInput>) => {
+				if (!input.instruction.trim()) return refuse("Give the learner's instruction: what they want taught.");
+				const out = redraft(input.instruction.trim());
+				if (!out.ok) return refuse(`Not started: ${out.error}.`);
+				return text("Started re-drafting the skill map with the learner's instruction. The new map waits for their approval under \"Skill map\" in the class page's side panel; nothing changes before that. Tell them where to look, in one sentence.", { started: true });
+			},
+		} satisfies AgentTool<typeof redraftInput>;
+	}
+
 	return tools;
+}
+
+/** WP11: the teaching session's own tool (learn, practice, review, check): save feedback the learner gives IN THE CHAT
+ *  about how this class is taught. Its guidance is the description only, so a session's system prompt is unchanged. */
+export function sessionClassNoteTool(port: SessionNotePort): AgentTool<typeof sessionNoteInput> {
+	return {
+		name: CLASS_NOTE_SAVE_TOOL,
+		label: CLASS_NOTE_SAVE_TOOL,
+		description:
+			"Save feedback the learner gives about HOW THIS CLASS IS TAUGHT (\"stop explaining with analogies\", \"give me the answer when I say I don't know\", \"shorter problems\") to the class's teaching notes, so every later session of the class follows it too. Only for lasting feedback on the teaching, never for a one-off answer, a question, or a fact. Write it in their words, short. Then say in one line what you saved (\"Saved for this class: …\") and teach that way from now on.",
+		parameters: sessionNoteInput,
+		execute: async (_id, input: Static<typeof sessionNoteInput>) => {
+			const out = port.save({ text: input.text, onlyThisMode: input.onlyThisKindOfSession === true });
+			if (!out.ok) return refuse(`Not saved: ${out.error}.`);
+			return text(changeLine(out.change), { change: out.change });
+		},
+	};
 }

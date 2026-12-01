@@ -143,6 +143,8 @@ const ASK_FRAGMENTS = [
 	"ask/40-class-facts.md", "ask/41-self-reports.md",
 	// WP9: the rest of the class page (lectures, position, weights, settings, the overview)
 	"ask/42-class-page.md",
+	// WP11: how the class is taught and what it teaches
+	"ask/43-teaching.md",
 ];
 
 const NOT_ASK = ["probe_done", "plan_init", "finish_session", "finish_lesson", "problem", "conclude", "read_sketch", "send_to_user", "probe", "recall", "read", "ls", "find", "grep", "show_image", "research", "pdf"];
