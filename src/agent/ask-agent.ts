@@ -73,6 +73,8 @@ export const ASK_TOOL_NAMES = Object.freeze([
 	// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
 	"skill_depth_set",
 	"assessment_conditions_set",
+	// class redesign phase 1 (S4): feedback on how the class is taught, mapped to every change it implies in one call
+	"feedback_apply",
 ] as const);
 
 export interface AskAgentContext {

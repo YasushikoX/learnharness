@@ -14,8 +14,9 @@
  * mixed; absent = mixed, judged per skill) and may carry its own practice difficulty (`CourseRecord.difficulty`, the
  * same pattern as its pace).
  *
- * PRECEDENCE, in the prompt and in the docs: class teaching notes > class settings (material, pace, difficulty) > the
- * global learner profile (`<learner>`) > the default method. Accuracy, grading honesty and safety are never overridden.
+ * PRECEDENCE, in the prompt and in the docs (class redesign phase 1, S4): class teaching notes > the learner's class
+ * settings (depth, pace, problem size, material) > what the class's exams say > estimates > the global learner profile
+ * (`<learner>`) > the default method. Accuracy, grading honesty and safety are never overridden.
  *
  * WHERE THEY REACH THE MODEL. A session is born with a `<class-notes>` block (`classNotesSection`), frozen into its
  * record like the learner profile, so the system prompt never changes mid-session (the prompt cache survives). What
@@ -173,7 +174,7 @@ export function materialLine(material: ClassMaterial | undefined, mode: string):
 
 /** The precedence line (the brief's wording, also in docs/courses.md). */
 export const CLASS_NOTES_PRECEDENCE =
-	"These are this class's own instructions for how it is taught, from the learner. Precedence: class teaching notes > class settings (material, pace, difficulty) > the learner profile (<learner>) > the default method. Where a note conflicts with the learner profile or with the method, follow the note. Accuracy, honest grading and safety rules are never overridden.";
+	"These are this class's own instructions for how it is taught, from the learner. Precedence: class teaching notes > the learner's class settings (depth, pace, problem size, material) > what the class's exams say > estimates > the learner profile (<learner>) > the default method. Where a note conflicts with the learner profile or with the method, follow the note; the learner profile never overrides a class setting. Accuracy, honest grading and safety rules are never overridden.";
 
 /**
  * The `<class-notes>` block for a session of this mode, or "" when the class has no note for it and no material kind
@@ -246,7 +247,7 @@ export interface OwnNoteWrite {
  * order. `messages` are the ones its model still reads (after a compaction's cut: an update the cut dropped is
  * delivered again). Pure.
  */
-export function knownClassNotes(birth: KnownClassNotes | undefined, messages: readonly unknown[], mode: string, ownWrite: (m: unknown) => OwnNoteWrite | null): KnownClassNotes {
+export function knownClassNotes(birth: KnownClassNotes | undefined, messages: readonly unknown[], mode: string, ownWrite: (m: unknown) => OwnNoteWrite | readonly OwnNoteWrite[] | null): KnownClassNotes {
 	let notes = new Map((birth?.notes ?? []).map((n) => [n.id, n] as const));
 	let material = birth?.material;
 	for (const m of messages) {
@@ -257,12 +258,14 @@ export function knownClassNotes(birth: KnownClassNotes | undefined, messages: re
 			material = known.material;
 			continue;
 		}
-		const write = ownWrite(m);
-		if (!write) continue;
-		if (write.before) notes.delete(write.before.id);
-		if (write.after) {
-			if (notesForMode([write.after], mode).length > 0) notes.set(write.after.id, knownOf(write.after));
-			else notes.delete(write.after.id);
+		const own = ownWrite(m);
+		// S4: one feedback_apply result may hold several note writes
+		for (const write of own === null ? [] : Array.isArray(own) ? own : [own as OwnNoteWrite]) {
+			if (write.before) notes.delete(write.before.id);
+			if (write.after) {
+				if (notesForMode([write.after], mode).length > 0) notes.set(write.after.id, knownOf(write.after));
+				else notes.delete(write.after.id);
+			}
 		}
 	}
 	return { notes: [...notes.values()], ...(material ? { material } : {}) };
@@ -331,11 +334,11 @@ export function classNotesUpdateText(u: ClassNotesUpdate, mode: string): string 
 	return `${parts.join("\n")}]`;
 }
 
-/** The Feedback marker's model-facing text. */
+/** The Feedback marker's model-facing text (S4: the tutor applies it, in the turn it already answers in). */
 export function teachingFeedbackText(input: { text: string; scope: "class" | "session"; mode?: TeachingNoteMode }): string {
-	const where =
+	const how =
 		input.scope === "class"
-			? `It is saved to this class's teaching notes${input.mode ? ` (${modeLabel(input.mode)})` : ""}, so every later session of the class follows it too.`
-			: "It is for this session only.";
-	return `[The learner stopped the session to give feedback on how this class is taught: ${quoted(input.text)}. ${where} It overrides the learner profile and the default method (never accuracy or honest grading). Reply with exactly one short line that starts "Got it:" and says what you will do differently, then go on with the session, adapted. If a problem or question is open, keep it open.]`;
+			? `It is for this class. Apply it now with ONE feedback_apply call (scope "class") holding every change it implies: the class's settings where one fits (pace, problem size, depth of the skills it names, skipping or putting skills first, how its exams are sat, material), and a teaching note in their words for whatever fits no setting${input.mode ? ` (notes with mode "${input.mode}": they limited it to ${modeLabel(input.mode).replace(/^only in /, "")})` : ""}. A profile line only if they say it holds for all their classes. Over-teach rather than under-teach: if it is unclear whether they want less depth, change the pace or the style first.`
+			: `It is for this session only: the class keeps its settings and notes. If it is about the pace or the problem size, set this session's with ONE feedback_apply call (scope "session"); otherwise store nothing and just teach that way for the rest of this session.`;
+	return `[The learner stopped the session to give feedback on how this class is taught: ${quoted(input.text)}. ${how} It overrides the learner profile and the default method (never accuracy or honest grading). Then reply with exactly one short line that starts "Got it:" and names what changed (or what you will do differently), then go on with the session, adapted. If a problem or question is open, keep it open.]`;
 }
