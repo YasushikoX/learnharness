@@ -214,6 +214,14 @@ function ask(start: number) {
 	log.assistant(saveNote);
 	log.result(saveNote, "Saved to the class's teaching notes.", { change: { kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: askNote, id: askNote.id, stamp: askNote.updatedAt } });
 	log.assistant("Saved for this class: lessons start with a diagram.");
+	// class redesign phase 1 (S5): how deep a skill is needed, and how the quiz is sat
+	log.user("For Quiz 3 I only need to recognize the light reactions. It's 30 minutes, mostly open response, with a formula sheet.");
+	const depth = call("call_depth", "skill_depth_set", { skillIds: ["sk_light"], depth: "recognize", reason: lightDepth.reason });
+	const conditions = call("call_conditions", "assessment_conditions_set", { assessmentId: quiz3.id, minutes: 30, aids: ["formula sheet"], format: { open: 0.9, mc: 0.1 } });
+	log.assistant(depth, conditions);
+	log.result(depth, "Set the depth: Light reactions recognize.", { change: { kind: "depth", courseId: ids.biology, before: { sk_light: null }, after: { sk_light: lightDepth }, names: { sk_light: "Light reactions" } } });
+	log.result(conditions, "Set how Quiz 3 is sat: Open response · formula sheet · 30 min.", { change: { kind: "conditions", courseId: ids.biology, assessmentId: quiz3.id, assessmentTitle: "Quiz 3", before: null, after: quiz3Conditions } });
+	log.assistant("Light reactions are set to recognize, and Quiz 3 is 30 minutes of mostly open response with a formula sheet.");
 	return log.messages;
 }
 
@@ -253,7 +261,11 @@ export function uiTeachingNotes(day: number) {
 }
 
 /** The fixture's assessments and self-report (WP8), shared with fixture.ts so the cards' Undo state matches the class. */
-export let quiz3 = { id: "as_ui_quiz3", kind: "quiz" as const, title: "Quiz 3", date: "", topics: "glycolysis and fermentation", skillIds: ["sk_glycolysis", "sk_ferment"], source: "chat" as const, updatedAt: "" };
+export let quiz3: { id: string; kind: "quiz"; title: string; date: string; topics: string; skillIds: string[]; source: "chat"; updatedAt: string; conditions?: typeof quiz3Conditions } = { id: "as_ui_quiz3", kind: "quiz" as const, title: "Quiz 3", date: "", topics: "glycolysis and fermentation", skillIds: ["sk_glycolysis", "sk_ferment"], source: "chat" as const, updatedAt: "" };
+/** Class redesign phase 1 (S5): the depth Short question set for light reactions, and the quiz's conditions (as the Ask
+ *  conversation set them), stamped for the screenshot day by stampClassFacts so their cards hold. */
+export let lightDepth = { depth: "recognize" as const, source: "learner" as const, reason: "only need to recognize it for Quiz 3", updatedAt: "" };
+export let quiz3Conditions = { aids: ["formula sheet"], minutes: 30, format: { open: 0.9, mc: 0.1 }, source: "learner" as const, updatedAt: "" };
 export let calvinReport = { id: "sr_ui_calvin", chatId: ids.ask, at: "", skillIds: ["sk_calvin"], stance: "dont_know" as const, note: "I still don't get the Calvin cycle", updatedAt: "" };
 
 /** Stamp the fixture's assessment and report for the screenshot day (call before seedChats). */
@@ -264,13 +276,17 @@ export function stampClassFacts(day: number) {
 	const friday = (5 - new Date(day).getUTCDay() + 7) % 7 || 7;
 	quiz3 = { ...quiz3, date: dayIso(friday), updatedAt: at };
 	calvinReport = { ...calvinReport, at, updatedAt: at };
+	const atDepth = new Date(day - 3 * 3_600_000 + 11 * 90_000).toISOString();
+	lightDepth = { ...lightDepth, updatedAt: atDepth };
+	quiz3Conditions = { ...quiz3Conditions, updatedAt: atDepth };
+	quiz3 = { ...quiz3, conditions: quiz3Conditions } as typeof quiz3;
 	// WP9: Lecture 5 was set for day + 6; the chat moved it to "Thursday" (the first Thursday after the screenshot day)
 	const thursday = (4 - new Date(day).getUTCDay() + 7) % 7 || 7;
 	const at2 = new Date(day - 3 * 3_600_000 + 9 * 90_000).toISOString();
 	lecture5Before = { ...lecture5Before, date: dayIso(6), updatedAt: new Date(day - 10 * 86_400_000).toISOString() };
 	lecture5 = { ...lecture5Before, date: dayIso(thursday), skillsBy: "model", updatedAt: at2 };
 	classPosition = { ...classPosition, updatedAt: at2 };
-	return { quiz3, calvinReport, dayIso, classPosition };
+	return { quiz3, calvinReport, dayIso, classPosition, lightDepth };
 }
 
 const history = [

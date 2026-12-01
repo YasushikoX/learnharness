@@ -2401,7 +2401,9 @@ export function Chat({
 													case "tool-class_note_save":
 													case "tool-class_note_remove":
 													case "tool-skill_focus_set":
-													case "tool-skill_map_redraft": {
+													case "tool-skill_map_redraft":
+													case "tool-skill_depth_set":
+													case "tool-assessment_conditions_set": {
 														// WP8, WP9: a Short question change, as a card with Undo; a refused call shows nothing
 														const change = (part.output as { change?: ClassChangeData } | undefined)?.change;
 														return part.state === "output-available" && change && part.toolCallId ? <ClassChangeCard key={pk} chatId={chatId} toolCallId={part.toolCallId} change={change} /> : null;

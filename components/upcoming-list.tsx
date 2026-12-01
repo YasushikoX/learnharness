@@ -10,7 +10,7 @@ import { InlineConfirm } from "@/components/ui/inline-confirm";
 import { shortRows, ShortList } from "@/components/ui/short-list";
 import { formDirty, useUnsavedGuard } from "@/components/use-unsaved-guard";
 import { ThinSelect } from "@/components/settings/controls";
-import { ASSESSMENT_KINDS, dayLabel, daysUntil, KIND_LABELS, relativeDays, shortDate, type Assessment, type AssessmentKind, type AssessmentProposal, type ProposedAssessment, type ProposedLecture, type UpcomingView } from "@/src/core";
+import { ASSESSMENT_KINDS, conditionsRowText, FORMAT_CHOICES, dayLabel, daysUntil, KIND_LABELS, relativeDays, shortDate, type Assessment, type AssessmentKind, type AssessmentProposal, type ExamConditions, type ProposedAssessment, type ProposedLecture, type UpcomingView } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 /**
@@ -88,9 +88,50 @@ interface FormValue {
 	skillIds: string[];
 	/** Covers every skill of the class (cumulative; WP9 review 1, finding 12). */
 	allSkills: boolean;
+	/** How it is sat (class redesign phase 1, S5): the form's text for each field. Sent only once the learner touched one,
+	 *  so a save of the title never overwrites what the exams said. */
+	cond?: CondForm;
+	condTouched?: boolean;
 }
 
-const EMPTY: FormValue = { kind: "quiz", title: "", date: "", topics: "", skillIds: [], allSkills: false };
+/** The conditions' fields as the form edits them. */
+interface CondForm {
+	/** A FORMAT_CHOICES id, "keep" (the stored mix is none of them) or "" (not set). */
+	format: string;
+	aids: string;
+	givenFormulas: string;
+	minutes: string;
+	showWork: boolean;
+	/** The stored mix in words, for the "Keep" choice. */
+	keepText: string;
+}
+
+const NO_COND: CondForm = { format: "", aids: "", givenFormulas: "", minutes: "", showWork: false, keepText: "" };
+const EMPTY: FormValue = { kind: "quiz", title: "", date: "", topics: "", skillIds: [], allSkills: false, cond: NO_COND, condTouched: false };
+
+/** The stored conditions as form text. Pure (exported for tests). */
+export function condFormOf(c: ExamConditions | undefined): CondForm {
+	if (!c) return NO_COND;
+	const same = c.format ? FORMAT_CHOICES.find((f) => Math.abs(f.mix.open - c.format!.open) < 0.005 && Math.abs(f.mix.mc - c.format!.mc) < 0.005 && !c.format!.other) : undefined;
+	return { format: c.format ? (same?.id ?? "keep") : "", aids: (c.aids ?? []).join(", "), givenFormulas: (c.givenFormulas ?? []).join(", "), minutes: c.minutes ? String(c.minutes) : "", showWork: c.showWork === true, keepText: c.format ? `${Math.round(c.format.open * 100)}% open` : "" };
+}
+
+const splitList = (text: string): string[] => text.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+
+/** The form's conditions as an edit body (a cleared field is `null`; "keep" leaves the stored mix out). Pure. */
+export function condBodyOf(c: CondForm) {
+	const aids = splitList(c.aids);
+	const given = splitList(c.givenFormulas);
+	const minutes = Number.parseInt(c.minutes, 10);
+	const choice = FORMAT_CHOICES.find((f) => f.id === c.format);
+	return {
+		aids: aids.length > 0 ? aids : null,
+		givenFormulas: given.length > 0 ? given : null,
+		minutes: Number.isFinite(minutes) && minutes > 0 ? minutes : null,
+		showWork: c.showWork ? true : null,
+		...(choice ? { format: choice.mix } : c.format === "keep" ? {} : { format: null }),
+	};
+}
 
 /** The small add / edit form (UI round 8, SPEC §9): a heading, a 12px label over every field, "e.g." hints, the skills as
  *  whole 28px rows, Delete behind an inline confirm, and "Discard changes?" when the list asks to leave it dirty. */
@@ -129,6 +170,8 @@ function AssessmentForm({
 	const [v, setV] = useState<FormValue>(initial);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [listRef, overflow] = useOverflow<HTMLDivElement>();
+	const setCond = (patch: Partial<CondForm>) => setV((x) => ({ ...x, cond: { ...(x.cond ?? NO_COND), ...patch }, condTouched: true }));
+	const cond = v.cond ?? NO_COND;
 	const toggle = (id: string) => setV((x) => ({ ...x, skillIds: x.skillIds.includes(id) ? x.skillIds.filter((s) => s !== id) : [...x.skillIds, id] }));
 	const dirty = formDirty(initial, v);
 	useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
@@ -184,6 +227,37 @@ function AssessmentForm({
 					</div>
 				</FieldGroup>
 			)}
+			<fieldset className="min-w-0 space-y-2 border-0 p-0" data-testid={`${testid}-conditions`}>
+				<legend className="sr-only">How it is sat</legend>
+				<div className="text-meta font-medium text-muted-foreground" aria-hidden>
+					How it is sat
+				</div>
+				<div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
+					<Field label="Questions">
+						<ThinSelect value={cond.format} onChange={(f) => setCond({ format: f })} ariaLabel="Question format" className="w-full" testid={`${testid}-format`}>
+							<option value="">Not set</option>
+							{cond.format === "keep" && <option value="keep">Keep ({cond.keepText})</option>}
+							{FORMAT_CHOICES.map((f) => (
+								<option key={f.id} value={f.id}>
+									{f.label}
+								</option>
+							))}
+						</ThinSelect>
+					</Field>
+					<Field label="Minutes">
+						<input type="number" min={1} max={600} inputMode="numeric" placeholder="e.g. 90" value={cond.minutes} onChange={(e) => setCond({ minutes: e.target.value })} className={cn(FIELD_CLASS, "h-8 w-full min-w-0 px-2.5")} data-testid={`${testid}-minutes`} />
+					</Field>
+				</div>
+				<Field label="Allowed in the room">
+					<input placeholder="e.g. formula sheet, calculator" value={cond.aids} onChange={(e) => setCond({ aids: e.target.value })} className={cn(FIELD_CLASS, "h-8 w-full min-w-0 px-2.5")} data-testid={`${testid}-aids`} />
+				</Field>
+				<Field label="Formulas given on the exam">
+					<input placeholder="e.g. quadratic formula" value={cond.givenFormulas} onChange={(e) => setCond({ givenFormulas: e.target.value })} className={cn(FIELD_CLASS, "h-8 w-full min-w-0 px-2.5")} data-testid={`${testid}-given`} />
+				</Field>
+				<CheckRow checked={cond.showWork} onChange={() => setCond({ showWork: !cond.showWork })} testid={`${testid}-show-work`}>
+					Working must be shown
+				</CheckRow>
+			</fieldset>
 			{asking ? (
 				<InlineConfirm question="Discard changes?" cancelLabel="Keep editing" confirmLabel="Discard" onCancel={() => onKeep?.()} onConfirm={() => onDiscard?.()} testid={`${testid}-discard`} />
 			) : confirmDelete && onDelete ? (
@@ -207,13 +281,13 @@ function AssessmentForm({
 	);
 }
 
-function formOf(a: Pick<Assessment, "kind" | "title" | "date" | "topics" | "skillIds" | "allSkills">): FormValue {
-	return { kind: a.kind, title: a.title, date: a.date ?? "", topics: a.topics, skillIds: [...a.skillIds], allSkills: a.allSkills === true };
+function formOf(a: Pick<Assessment, "kind" | "title" | "date" | "topics" | "skillIds" | "allSkills"> & { conditions?: ExamConditions }): FormValue {
+	return { kind: a.kind, title: a.title, date: a.date ?? "", topics: a.topics, skillIds: [...a.skillIds], allSkills: a.allSkills === true, cond: condFormOf(a.conditions), condTouched: false };
 }
 
 /** The POST/PATCH body: a cumulative one keeps its flag (never a list of every skill). Pure (exported for tests). */
 export function bodyOf(v: FormValue) {
-	return { kind: v.kind, title: v.title.trim(), date: v.date || null, topics: v.topics, ...(v.allSkills ? { allSkills: true } : { skillIds: v.skillIds }) };
+	return { kind: v.kind, title: v.title.trim(), date: v.date || null, topics: v.topics, ...(v.allSkills ? { allSkills: true } : { skillIds: v.skillIds }), ...(v.condTouched ? { conditions: condBodyOf(v.cond ?? NO_COND) } : {}) };
 }
 
 /** One assessment row: title and kind, the date with its countdown, the topics. */
@@ -238,6 +312,11 @@ function Row({ a, now, next, names, onEdit }: { a: Assessment; now: number; next
 				const sub = [kindSubtitle(a), a.topics || null, a.allSkills ? "every skill" : a.skillIds.length > 0 ? a.skillIds.map((id) => names.get(id) ?? id).join(", ") : null].filter(Boolean);
 				return sub.length > 0 ? <span className="block text-meta text-muted-foreground">{sub.join(" · ")}</span> : null;
 			})()}
+			{a.conditions && conditionsRowText(a.conditions) && (
+				<span className="block text-meta text-muted-foreground" data-testid={`upcoming-conditions-${a.id}`}>
+					{conditionsRowText(a.conditions)}
+				</span>
+			)}
 		</button>
 	);
 }

@@ -29,6 +29,8 @@ import { isClassMaterial, noteModeOf, TEACHING_FEEDBACK_MARKER, type TeachingNot
 import { isDifficulty, DIFFICULTIES } from "../core/difficulty.ts";
 import { sanitizeSkillFocus, type SkillFocusState } from "../core/skill-focus.ts";
 import { draftRequestState, startCourseDraft, undoDraftRequest } from "./courses.ts";
+import { conditionsChangeStatus, depthChangeStatus, revertConditionsChange, revertDepthChange, setConditions, setSkillDepths } from "./class-depth.ts";
+import type { Depth } from "../core/depth.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 
 /**
@@ -176,6 +178,11 @@ export function changeStatus(course: CourseRecord, change: ClassChange): ChangeS
 		// review 1, finding 11: while it runs, or while its proposal is the one waiting
 		case "redraft":
 			return draftRequestState(course.id, change.requestId) === "gone" ? "changed" : "applied";
+		// class redesign phase 1 (S5)
+		case "depth":
+			return depthChangeStatus(course, change);
+		case "conditions":
+			return conditionsChangeStatus(course, change);
 	}
 }
 
@@ -279,6 +286,14 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 		}
 		case "redraft": {
 			const out = undoDraftRequest(courseId, change.requestId, change.previous);
+			return out.ok ? done : out;
+		}
+		case "depth": {
+			const out = revertDepthChange(courseId, change);
+			return out.ok ? done : out;
+		}
+		case "conditions": {
+			const out = revertConditionsChange(courseId, change);
 			return out.ok ? done : out;
 		}
 		case "assessment":
@@ -437,6 +452,21 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 			const out = setSkillFocus(courseId, edits);
 			if (!out.ok) return { ok: false, error: out.error };
 			return { ok: true, change: { kind: "focus", courseId, before: out.value.before, after: out.value.after, names: Object.fromEntries(names(out.value.course)) } };
+		},
+		// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
+		setDepths: ({ skillIds, depth, assessmentId, reason }) => {
+			const edits: Record<string, Depth | null> = {};
+			for (const id of skillIds) edits[id] = depth;
+			const out = setSkillDepths(courseId, edits, { ...(assessmentId ? { assessmentId } : {}), ...(reason ? { reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, course: now, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "depth", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}), names: Object.fromEntries(names(now)) } };
+		},
+		setConditions: ({ assessmentId, edit }) => {
+			const out = setConditions(courseId, assessmentId, edit, { source: "chat", ...(edit?.reason ? { reason: edit.reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "conditions", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}) } };
 		},
 		redraft: (instruction) => {
 			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page. The card

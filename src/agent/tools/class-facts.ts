@@ -23,6 +23,11 @@
  *   class_update                  one class setting: title, language, pace or folder
  *   class_overview                READ-ONLY: where the learner stands (the class page's card) and each upcoming
  *                                 assessment's readiness ("am I ready for Friday?"); no write, no job (review 1, f. 5)
+ *   Class redesign phase 1 (S5, 2026-11-30):
+ *   skill_depth_set               how deep the class (or one assessment) needs some skills: recognize, recall, apply or
+ *                                 derive; "default" takes the learner's entry off
+ *   assessment_conditions_set     how an assessment (or, with no id, every one) is sat: aids, given formulas, minutes, show
+ *                                 work, the format mix
  *   WP9 review 1, finding 13:
  *   self_report_retract           take back what the learner said about some skills ("actually I do get X now"),
  *                                 whichever chat said it
@@ -58,6 +63,9 @@ import { CLASS_MATERIALS, MATERIAL_LABELS, modeLabel, NOTE_TEXT_MAX, TEACHING_NO
 import { DIFFICULTIES } from "../../core/difficulty.ts";
 import type { SkillFocusState } from "../../core/skill-focus.ts";
 import { daysUntil } from "../../core/exam-plan.ts";
+import { DEPTHS, DEPTH_LABELS, type Depth, type ExamConditions, type SkillDepth } from "../../core/depth.ts";
+import { conditionsSummary, hasConditionsEdit, parseConditionsEdit, type ConditionsEdit } from "../../core/depth-edit.ts";
+import { MINUTES_MAX } from "../../core/depth-data.ts";
 
 /** "Friday 27 Nov" for the question the agent asks. */
 function spokenDate(date: string): string {
@@ -86,9 +94,12 @@ export const CLASS_NOTE_SAVE_TOOL = "class_note_save";
 export const CLASS_NOTE_REMOVE_TOOL = "class_note_remove";
 export const SKILL_FOCUS_TOOL = "skill_focus_set";
 export const SKILL_MAP_REDRAFT_TOOL = "skill_map_redraft";
+// Class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
+export const SKILL_DEPTH_TOOL = "skill_depth_set";
+export const ASSESSMENT_CONDITIONS_TOOL = "assessment_conditions_set";
 
 /** The tools whose result carries a change card (and an Undo). */
-export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL, CLASS_NOTE_SAVE_TOOL, CLASS_NOTE_REMOVE_TOOL, SKILL_FOCUS_TOOL, SKILL_MAP_REDRAFT_TOOL];
+export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL, CLASS_NOTE_SAVE_TOOL, CLASS_NOTE_REMOVE_TOOL, SKILL_FOCUS_TOOL, SKILL_MAP_REDRAFT_TOOL, SKILL_DEPTH_TOOL, ASSESSMENT_CONDITIONS_TOOL];
 
 /** The class settings Short question may change (one tool, a typed field). WP11: how the class is taught (its material
  *  kind and its practice difficulty) joined the four. */
@@ -158,7 +169,11 @@ export type ClassChange =
 	| { kind: "focus"; courseId: string; before: Record<string, SkillFocusState | null>; after: Record<string, SkillFocusState | null>; names: Record<string, string> }
 	/** WP11 review 1, finding 11: a skill-map re-draft started with the learner's words. Undo cancels it while it runs, or
 	 *  puts back the proposal that waited before (`previous`; null = none) while its own proposal is still the one waiting. */
-	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: CourseDraft | null };
+	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: CourseDraft | null }
+	// Class redesign phase 1 (S5): the learner's depth for some skills (of the class, or of one assessment), and the
+	// conditions an assessment (or the whole class) is sat under
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, SkillDepth | null>; after: Record<string, SkillDepth | null>; names: Record<string, string> }
+	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
 
 /** What a save may carry (fields present = fields changed). */
 export interface ClassFactsSaveInput {
@@ -220,6 +235,9 @@ export interface ClassFactsPort {
 	removeTeachingNote?(id: string): Out;
 	setFocus?(edits: Record<string, SkillFocusState | null>): Out;
 	redraft?(instruction: string): Out;
+	// Class redesign phase 1 (S5): `depth: null` takes the learner's entry off; `edit: null` removes the conditions
+	setDepths?(input: { skillIds: string[]; depth: Depth | null; assessmentId?: string; reason?: string }): Out;
+	setConditions?(input: { assessmentId?: string; edit: ConditionsEdit | null }): Out;
 }
 
 /** WP11: the port a teaching session's `class_note_save` writes through (bound to the session and its mode). */
@@ -238,7 +256,8 @@ function refuse(t: string): AgentToolResult<unknown> {
 function line(a: Assessment, names: ReadonlyMap<string, string>): string {
 	// class redesign phase 1: no skills and no allSkills is "scope not mapped", never the whole class
 	const skills = a.allSkills ? " · skills: every skill on the map" : a.skillIds.length > 0 ? ` · skills: ${a.skillIds.map((id) => `${names.get(id) ?? id} [${id}]`).join(", ")}` : " · scope not mapped";
-	return `- [${a.id}] ${a.title} (${a.kind}) · ${a.date ? dateWithWeekday(a.date) : "no date"}${a.topics ? ` · topics: ${a.topics}` : ""}${skills}${a.legacy ? " · (the class's exam date)" : ""}`;
+	const sat = conditionsSummary(a.conditions);
+	return `- [${a.id}] ${a.title} (${a.kind}) · ${a.date ? dateWithWeekday(a.date) : "no date"}${a.topics ? ` · topics: ${a.topics}` : ""}${skills}${sat ? ` · sat: ${sat}` : ""}${a.legacy ? " · (the class's exam date)" : ""}`;
 }
 
 const CARD = "The learner sees it as a card with Undo; state it in one short sentence.";
@@ -274,6 +293,17 @@ function changeLine(change: ClassChange): string {
 			const n = change.after ?? change.before!;
 			const verb = change.action === "added" ? "Saved to the class's teaching notes" : change.action === "updated" ? "Changed the teaching note" : "Removed the teaching note";
 			return `${verb}: "${n.text}"${n.mode ? ` (${modeLabel(n.mode)})` : ""}. Later sessions of the class follow it; open ones get it on their next turn. ${CARD}`;
+		}
+		case "depth": {
+			const where = change.assessmentTitle ? ` for ${change.assessmentTitle}` : "";
+			return `Set the depth${where}: ${Object.entries(change.after)
+				.map(([id, e]) => `${change.names[id] ?? id} ${e ? DEPTH_LABELS[e.depth].toLowerCase() : "back to what the class says"}`)
+				.join(", ")}. ${CARD}`;
+		}
+		case "conditions": {
+			const where = change.assessmentTitle ?? "the class's exams";
+			const now = conditionsSummary(change.after);
+			return change.after ? `Set how ${where} is sat: ${now || "(nothing set)"}. ${CARD}` : `Cleared the conditions of ${where}. ${CARD}`;
 		}
 		case "focus":
 			return `Set: ${Object.entries(change.after).map(([id, s]) => `${change.names[id] ?? id} ${s === "skip" ? "skipped" : s === "focus" ? "first" : "back to normal"}`).join(", ")}. ${CARD}`;
@@ -373,6 +403,35 @@ const noteRemoveInput = Type.Object({ id: Type.String({ description: "The id fro
 const focusInput = Type.Object({
 	skillIds: Type.Array(Type.String(), { minItems: 1, description: "The skill ids their words are about" }),
 	state: Type.String({ enum: ["focus", "skip", "normal"], description: "focus: first in Next up · skip: left out of every lesson, practice and review pick · normal: undo either" }),
+});
+
+const depthInput = Type.Object({
+	skillIds: Type.Array(Type.String(), { minItems: 1, description: "The skill ids (from assessments_list or lectures_list) their words are about" }),
+	depth: Type.String({
+		enum: [...DEPTHS, "default"],
+		description:
+			"recognize: tell what it is among alternatives · recall: state it from memory · apply: use it on a problem · derive: work out or prove it from scratch · default: take the learner's own setting off (back to what the exams or the default say)",
+	}),
+	assessmentId: Type.Optional(Type.String({ description: "Only for this assessment (\"only need to recognize X for the quiz\"), the id from assessments_list. Leave out for the class as a whole." })),
+	reason: Type.Optional(Type.String({ description: "Their words, short (\"the prof said the quiz is multiple choice\")" })),
+});
+
+const conditionsFields = ["aids", "givenFormulas", "minutes", "showWork", "format"] as const;
+const conditionsInput = Type.Object({
+	assessmentId: Type.Optional(Type.String({ description: "The assessment, from assessments_list. Leave out for how every exam of the class is sat." })),
+	aids: Type.Optional(Type.Array(Type.String(), { description: "What is allowed in the room, replacing the list: \"formula sheet\", \"calculator\", \"one page of notes\", \"open book\"" })),
+	givenFormulas: Type.Optional(Type.Array(Type.String(), { description: "Formulas printed on the exam (never memorized by the learner), replacing the list" })),
+	minutes: Type.Optional(Type.Integer({ minimum: 1, maximum: MINUTES_MAX, description: "How long it is" })),
+	showWork: Type.Optional(Type.Boolean({ description: "true when full marks need the working shown" })),
+	format: Type.Optional(
+		Type.Object(
+			{ open: Type.Number({ minimum: 0 }), mc: Type.Number({ minimum: 0 }), other: Type.Optional(Type.Number({ minimum: 0 })) },
+			{ description: "The share of each question format, adding up to 1 (or 100 as percentages): open response (free text, worked problems, proofs), multiple choice, anything else" },
+		),
+	),
+	clear: Type.Optional(Type.Array(Type.String({ enum: [...conditionsFields] }), { description: "Fields to take off (\"there is no formula sheet after all\")" })),
+	clearAll: Type.Optional(Type.Boolean({ description: "true to remove every condition of the assessment (or of the class)" })),
+	reason: Type.Optional(Type.String({ description: "Their words, short" })),
 });
 
 const redraftInput = Type.Object({ instruction: Type.String({ description: "What the learner wants taught or changed in the map, in their words" }) });
@@ -783,6 +842,53 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 				return text(changeLine(out.change), { change: out.change });
 			},
 		} satisfies AgentTool<typeof focusInput>;
+	}
+	// ─── class redesign phase 1 (S5): how deep, and under what conditions ───
+	const { setDepths, setConditions } = port;
+	if (setDepths && port.hasSkills()) {
+		tools[SKILL_DEPTH_TOOL] = {
+			name: SKILL_DEPTH_TOOL,
+			label: SKILL_DEPTH_TOOL,
+			description:
+				"Change how deep this class needs some skills, when the learner says so: recognize (\"I only need to recognize it\"), recall (state it from memory), apply (use it on problems) or derive (work it out or prove it: \"we must derive this one\"). For the class as a whole, or only for one assessment (\"only recognition for the quiz\": pass its assessmentId). Lessons, practice and checks go as deep as this says. depth \"default\" takes the learner's own setting off. Skill ids from assessments_list or lectures_list. Several skills with the same depth at once; a different depth is another call.",
+			parameters: depthInput,
+			execute: async (_id, input: Static<typeof depthInput>) => {
+				const depth = input.depth === "default" ? null : (input.depth as Depth);
+				const out = setDepths({ skillIds: input.skillIds, depth, ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}), ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}) });
+				if (!out.ok) return refuse(`Not changed: ${out.error}. Call assessments_list for the skill and assessment ids.`);
+				return text(changeLine(out.change), { change: out.change });
+			},
+		} satisfies AgentTool<typeof depthInput>;
+	}
+	if (setConditions) {
+		tools[ASSESSMENT_CONDITIONS_TOOL] = {
+			name: ASSESSMENT_CONDITIONS_TOOL,
+			label: ASSESSMENT_CONDITIONS_TOOL,
+			description:
+				"Change how a quiz or exam is sat, when the learner says so (\"the final is open response with a formula sheet\", \"the quiz is 30 minutes, multiple choice\", \"we get the formulas on the exam\"): what is allowed, the formulas given, the minutes, whether working must be shown, and the format mix (open response vs multiple choice). Practice and checks for it are asked in that format, and formulas given on the exam are never asked from memory. One assessment (assessmentId from assessments_list), or every exam of the class when you leave it out. Only the fields they said; the rest stay.",
+			parameters: conditionsInput,
+			execute: async (_id, input: Static<typeof conditionsInput>) => {
+				if (input.clearAll === true) {
+					const out = setConditions({ ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}), edit: null });
+					if (!out.ok) return refuse(`Not changed: ${out.error}. Call assessments_list for the assessment ids.`);
+					return text(changeLine(out.change), { change: out.change });
+				}
+				const parsed = parseConditionsEdit({
+					...(input.aids ? { aids: input.aids } : {}),
+					...(input.givenFormulas ? { givenFormulas: input.givenFormulas } : {}),
+					...(input.minutes !== undefined ? { minutes: input.minutes } : {}),
+					...(input.showWork !== undefined ? { showWork: input.showWork } : {}),
+					...(input.format ? { format: input.format } : {}),
+					...Object.fromEntries((input.clear ?? []).filter((f) => (conditionsFields as readonly string[]).includes(f)).map((f) => [f, null])),
+					...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+				});
+				if (!parsed.ok) return refuse(`Not changed: ${parsed.error}.`);
+				if (!hasConditionsEdit(parsed.edit)) return refuse("Say what changes: aids, given formulas, minutes, show work or the format mix.");
+				const out = setConditions({ ...(input.assessmentId ? { assessmentId: input.assessmentId } : {}), edit: parsed.edit });
+				if (!out.ok) return refuse(`Not changed: ${out.error}. Call assessments_list for the assessment ids.`);
+				return text(changeLine(out.change), { change: out.change });
+			},
+		} satisfies AgentTool<typeof conditionsInput>;
 	}
 	if (redraft) {
 		tools[SKILL_MAP_REDRAFT_TOOL] = {

@@ -198,6 +198,13 @@ test("Locked is one closed group at the end, listing the locked skills", async (
 	assert.ok(groups.indexOf("course-locked") > groups.indexOf("course-known"), "after Known, at the end of the list");
 });
 
+test("class redesign phase 1: a locked row offers Learn and Practice (what it builds on is advice, not a lock)", async () => {
+	await mount();
+	await expand("a");
+	assert.ok(byTestId("practice-a"), "Practice on the locked skill");
+	assert.ok(byTestId("learn-a"), "Learn too");
+});
+
 test("a band on the bar narrows the list to the matching skills; clear-band brings the groups back", async () => {
 	await mount();
 	await click("strip-known");
@@ -378,7 +385,7 @@ async function tapRow(skillId: string): Promise<void> {
 	});
 }
 
-test("Choose skills: a tap ticks instead of opening, a locked skill cannot be ticked, Practice starts one session on the set", async () => {
+test("Choose skills: a tap ticks instead of opening, a locked skill can be ticked too (class redesign phase 1), Practice starts one session on the set", async () => {
 	const sets: string[][] = [];
 	host = document.createElement("div");
 	document.body.append(host);
@@ -413,8 +420,10 @@ test("Choose skills: a tap ticks instead of opening, a locked skill cannot be ti
 	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen");
 	assert.ok(byTestId("choose-box-d"), "each row shows a box while choosing");
 
-	await tapRow("a"); // locked: not selectable
-	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen", "a locked skill stays unticked");
+	await tapRow("a"); // locked: selectable now (its prerequisites are advice, not a lock)
+	assert.equal(byTestId("choose-count")?.textContent, "3 skills chosen", "a locked skill can be ticked");
+	await tapRow("a");
+	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen");
 
 	await tapRow("c"); // untick
 	assert.equal(byTestId("choose-count")?.textContent, "1 skill chosen");

@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, InfoIcon, LockIcon, PanelRightIcon, PencilIcon } from "lucide-react";
 import {
 	COURSE_MODE_LABEL,
+	DEPTH_LABELS,
 	courseProgressPercent,
 	dayLabel,
 	STANCE_LABELS,
@@ -29,6 +30,7 @@ import {
 	type CourseMode,
 	type CourseSkillView,
 	type CourseView,
+	type Depth,
 	type DraftSkill,
 	type Pace,
 	type PlanNodeStatus,
@@ -45,6 +47,7 @@ import { Hint } from "@/components/ui/hint";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
 import { ExamPlanSection, WeightEditContext, WeightEditor, WeightNote } from "@/components/exam-plan";
 import { SkillMap } from "@/components/skill-map";
+import { DepthEditor, DepthPill, DepthUndoNote, SkillDepthContext, useSkillDepthEdits } from "@/components/skill-depth";
 import { SidebarToggle } from "@/components/sidebar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -213,7 +216,8 @@ const ROW_NAME = "[--lh-prose-size:var(--text-body)] [--lh-prose-leading:calc(20
 
 /**
  * The "Choose skills" practice mode (owner, 2026-11-14): while `choosing`, a tap on a skill row ticks it instead of
- * opening it, and the rows that can be practiced (learned or next-up, not locked) can be ticked.
+ * opening it, and the rows that can be practiced can be ticked: any skill not skipped (class redesign phase 1: a locked skill
+ * too; its prerequisites are advice, not a lock).
  */
 const SkillListContext = createContext<{
 	/** The learned skills' ids: a prerequisite chip shows a check for them and a lock for the rest. */
@@ -314,6 +318,7 @@ function SkillRow({
 				)}
 				{!skill.learned && skill.missing.length > 0 && <LockIcon role="img" aria-label="locked" data-testid={`skill-lock-${skill.id}`} className="size-3.5 shrink-0 text-muted-foreground" />}
 				{isDue(skill, now) && <DueChip />}
+				<DepthPill skill={skill} />
 				<span className="w-24 shrink-0">
 					<UnderstandingBar skill={skill} now={now} className="mt-0" />
 				</span>
@@ -381,6 +386,7 @@ function SkillRow({
 							)}
 						</p>
 					)}
+					<DepthEditor skill={skill} />
 					<WeightEditor skill={skill} />
 					<SkillTerms skillId={skill.id} />
 					<div className="max-h-[2.6rem] overflow-hidden [&_p]:line-clamp-2" data-testid={`skill-statement-${skill.id}`}>
@@ -475,6 +481,11 @@ function DraftReview({
 			<div className={PAGE_HEAD}>
 				Draft skill map · {draft.skills.length} skills{reusedCount > 0 ? ` · ${reusedCount} reused` : ""}
 			</div>
+			{/* class redesign phase 1: a draft becomes the class's map as it lands; one still here could not (it no longer
+			    fits the skills ledger, or its mapping cannot be read), so it waits for the learner's Approve or changes */}
+			<p className="mb-2 text-xs text-muted-foreground" data-testid="draft-not-activated">
+				This map could not become the class&apos;s map on its own. Look it over, then approve it or ask for changes.
+			</p>
 			{draft.feedback && <p className="mb-2 text-xs text-muted-foreground">Answering: “{draft.feedback}”</p>}
 			<p className="mb-3 font-prose text-(length:--lh-prose-size) leading-relaxed">{draft.summary}</p>
 			{/* UI round 1b: the draft's skills as hairline rows inside the one card, not boxes in a box */}
@@ -685,12 +696,13 @@ export function CourseBody({
 	const now = useNow();
 	const [selection, setSelection] = useState<SkillSelection>(NO_SELECTION);
 	const [showMap, setShowMap] = useState(false);
-	// "Choose skills" (owner, 2026-11-14): tick skills, then one practice session on them. Locked skills cannot be ticked.
+	// "Choose skills" (owner, 2026-11-14): tick skills, then one practice session on them. Class redesign phase 1: a locked
+	// skill can be ticked too (the server practices it; what it builds on is advice). A skipped one cannot.
 	const [choosing, setChoosing] = useState(false);
 	const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
 	const canChoose = (id: string) => {
 		const s = byId.get(id);
-		return s !== undefined && s.focus !== "skip" && (s.learned || s.missing.length === 0);
+		return s !== undefined && s.focus !== "skip";
 	};
 	const toggleChosen = (id: string) =>
 		setChosen((prev) => {
@@ -780,6 +792,8 @@ export function CourseBody({
 		if (nextUpIds.has(s.id)) return learnPractice(s);
 		if (s.learned && !s.known) return practiceLearnAgain(s);
 		if (s.learned && s.known) return practiceOnly(s);
+		// class redesign phase 1: a locked skill may be learned or practiced (the row says what it builds on)
+		if (!s.learned && s.missing.length > 0) return learnPractice(s);
 		return undefined;
 	};
 	const draftNames = new Map((course.draft?.skills ?? []).map((s) => [s.key, s.name]));
@@ -1061,7 +1075,7 @@ export function CourseBody({
 										<ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
 										Locked<span className={HEAD_COUNT}>{lockedList.length}</span>
 									</summary>
-									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} />)}</RowList>
+									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPractice(s)} />)}</RowList>
 								</details>
 							)}
 
@@ -1287,6 +1301,18 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		},
 		[courseId, refresh],
 	);
+	// How deep the class needs a skill (class redesign phase 1, S5): the learner's own entry, with an Undo note.
+	const depthEdits = useSkillDepthEdits(courseId, () => void refresh(), setError);
+	const depthApi = useMemo(
+		() => ({
+			set: (skillId: string, depth: Depth | null) => {
+				const name = data.skills.find((s) => s.id === skillId)?.name ?? "The skill";
+				void depthEdits.set(skillId, depth, depth ? `${name} is now needed at ${DEPTH_LABELS[depth]}.` : `${name} follows the exams again.`);
+			},
+			busy: depthEdits.busy,
+		}),
+		[data.skills, depthEdits],
+	);
 	// The sidebar's Today opens a lesson's pace dialog through ?learn=<skill id>.
 	const wantedLearn = useSearchParams().get("learn");
 	useEffect(() => {
@@ -1482,6 +1508,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						/>
 					)}
 					<WeightEditContext.Provider value={(id, w) => void editWeight(id, w)}>
+					<SkillDepthContext.Provider value={depthApi}>
+						{depthEdits.last && <DepthUndoNote label={depthEdits.last.label} busy={depthEdits.busy} onUndo={() => void depthEdits.undo()} onDismiss={depthEdits.dismiss} />}
 						<CourseBody
 							data={data}
 							busy={busy}
@@ -1529,6 +1557,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 								approveLeaving: () => void call(`/api/courses/${courseId}/approve`, { leaveUnassigned: true }),
 							}}
 						/>
+					</SkillDepthContext.Provider>
 					</WeightEditContext.Provider>
 				</div>
 			</div>

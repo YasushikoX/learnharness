@@ -1595,6 +1595,8 @@ describe("the UI", () => {
 		assert.match(html, /Requires Gammel ferdighet/);
 		assert.match(html, /rests on 1 proposition you have learned/);
 		assert.match(html, /data-testid="draft-approve"/);
+		// class redesign phase 1: only a draft that could not activate itself reaches the page, and it says so
+		assert.match(html, /data-testid="draft-not-activated"[^>]*>This map could not become the class&#x27;s map on its own/);
 		assert.doesNotMatch(html, /data-testid="course-map"/);
 	});
 
