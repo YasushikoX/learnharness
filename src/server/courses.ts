@@ -110,6 +110,7 @@ import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
 import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
 import { skillSourcesOf } from "../core/depth-prompts.ts";
+import { resolveDepth, type Depth } from "../core/depth.ts";
 import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { classNotesBirth } from "./class-notes.ts";
@@ -1442,16 +1443,17 @@ export function courseDeletionImpact(chatIds: readonly string[]): CourseDeletion
 	return { sessions, courses, skills: skills.size };
 }
 
-/** A review or practice course session's course and skills (id + name), for
- *  the tutor's "Learn <skill>" buttons on a concluded problem. Null for any
- *  other session, or when the chat is unknown. */
-export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string }> } | null {
+/** A review or practice course session's course and skills (id + name + the class's required depth), for the tutor's
+ *  "Learn <skill>" buttons on a concluded problem (a recall or recognize skill is offered practice later instead, class
+ *  redesign phase 1). Null for any other session, or when the chat is unknown. */
+export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string; depth?: Depth }> } | null {
 	const link = chatCourseEvidence(chatId)?.link;
 	if (!link || (link.mode !== "review" && link.mode !== "practice")) return null;
 	const graph = getGraph(stores.graphStore);
 	const nodeIds = new Set(graph.nodes.map((n) => n.id));
 	const all = allSkills(nodeIds);
-	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name }));
+	const course = stores.courseStore.getCourse(link.courseId);
+	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name, ...(course ? { depth: resolveDepth(course, id).depth } : {}) }));
 	return { courseId: link.courseId, skills };
 }
 
