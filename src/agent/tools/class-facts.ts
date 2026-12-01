@@ -52,6 +52,7 @@ import {
 	type SelfReport,
 } from "../../core/assessments.ts";
 import type { Tombstone } from "../../core/assessments.ts";
+import type { CourseDraft } from "../../core/contracts/course.ts";
 import type { AssessmentReadiness, ClassPosition, ClearedPosition, Lecture, LectureView, StandingView } from "../../core/lectures.ts";
 import { CLASS_MATERIALS, MATERIAL_LABELS, modeLabel, NOTE_TEXT_MAX, TEACHING_NOTE_MODES, type TeachingNote, type TeachingNoteChange, type TeachingNoteMode } from "../../core/class-notes.ts";
 import { DIFFICULTIES } from "../../core/difficulty.ts";
@@ -87,7 +88,7 @@ export const SKILL_FOCUS_TOOL = "skill_focus_set";
 export const SKILL_MAP_REDRAFT_TOOL = "skill_map_redraft";
 
 /** The tools whose result carries a change card (and an Undo). */
-export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL, CLASS_NOTE_SAVE_TOOL, CLASS_NOTE_REMOVE_TOOL, SKILL_FOCUS_TOOL];
+export const CLASS_CHANGE_TOOLS: readonly string[] = [ASSESSMENT_SAVE_TOOL, ASSESSMENT_REMOVE_TOOL, SELF_REPORT_TOOL, LECTURE_SAVE_TOOL, LECTURE_REMOVE_TOOL, CLASS_POSITION_TOOL, SKILL_WEIGHTS_TOOL, CLASS_UPDATE_TOOL, SELF_REPORT_RETRACT_TOOL, LECTURE_NOTE_UPDATE_TOOL, CLASS_NOTE_SAVE_TOOL, CLASS_NOTE_REMOVE_TOOL, SKILL_FOCUS_TOOL, SKILL_MAP_REDRAFT_TOOL];
 
 /** The class settings Short question may change (one tool, a typed field). WP11: how the class is taught (its material
  *  kind and its practice difficulty) joined the four. */
@@ -154,7 +155,10 @@ export type ClassChange =
 	| { kind: "note"; courseId: string; noteId: string; before: NoteFields; after: NoteFields }
 	// WP11
 	| TeachingNoteChange
-	| { kind: "focus"; courseId: string; before: Record<string, SkillFocusState | null>; after: Record<string, SkillFocusState | null>; names: Record<string, string> };
+	| { kind: "focus"; courseId: string; before: Record<string, SkillFocusState | null>; after: Record<string, SkillFocusState | null>; names: Record<string, string> }
+	/** WP11 review 1, finding 11: a skill-map re-draft started with the learner's words. Undo cancels it while it runs, or
+	 *  puts back the proposal that waited before (`previous`; null = none) while its own proposal is still the one waiting. */
+	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: CourseDraft | null };
 
 /** What a save may carry (fields present = fields changed). */
 export interface ClassFactsSaveInput {
@@ -215,7 +219,7 @@ export interface ClassFactsPort {
 	saveTeachingNote?(id: string | undefined, input: { text?: string; mode?: TeachingNoteMode | null }): Out;
 	removeTeachingNote?(id: string): Out;
 	setFocus?(edits: Record<string, SkillFocusState | null>): Out;
-	redraft?(instruction: string): { ok: true } | { ok: false; error: string };
+	redraft?(instruction: string): Out;
 }
 
 /** WP11: the port a teaching session's `class_note_save` writes through (bound to the session and its mode). */
@@ -272,6 +276,8 @@ function changeLine(change: ClassChange): string {
 		}
 		case "focus":
 			return `Set: ${Object.entries(change.after).map(([id, s]) => `${change.names[id] ?? id} ${s === "skip" ? "skipped" : s === "focus" ? "first" : "back to normal"}`).join(", ")}. ${CARD}`;
+		case "redraft":
+			return `Started re-drafting the skill map with the learner's instruction${change.previous ? " (it replaces the proposal that was waiting)" : ""}. The new map waits for their approval under "Skill map" in the class page's side panel; nothing changes before that. ${CARD} Tell them where to look, in one sentence.`;
 	}
 }
 
@@ -788,7 +794,7 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 				if (!input.instruction.trim()) return refuse("Give the learner's instruction: what they want taught.");
 				const out = redraft(input.instruction.trim());
 				if (!out.ok) return refuse(`Not started: ${out.error}.`);
-				return text("Started re-drafting the skill map with the learner's instruction. The new map waits for their approval under \"Skill map\" in the class page's side panel; nothing changes before that. Tell them where to look, in one sentence.", { started: true });
+				return text(changeLine(out.change), { started: true, change: out.change });
 			},
 		} satisfies AgentTool<typeof redraftInput>;
 	}

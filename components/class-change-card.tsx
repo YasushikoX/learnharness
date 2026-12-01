@@ -32,7 +32,9 @@ export type ClassChangeData =
 	| { kind: "note"; courseId: string; noteId: string; before: { title: string; date: string }; after: { title: string; date: string } }
 	// WP11: a class teaching note (Short question, a session's tutor, a session's Feedback), and focus / skip
 	| { kind: "teaching-note"; courseId: string; action: "added" | "updated" | "removed"; before: { text: string; mode?: TeachingNoteMode } | null; after: { text: string; mode?: TeachingNoteMode } | null }
-	| { kind: "focus"; courseId: string; before: Record<string, "focus" | "skip" | null>; after: Record<string, "focus" | "skip" | null>; names: Record<string, string> };
+	| { kind: "focus"; courseId: string; before: Record<string, "focus" | "skip" | null>; after: Record<string, "focus" | "skip" | null>; names: Record<string, string> }
+	// WP11 review 1, finding 11: a skill-map re-draft with the learner's words (Undo cancels it or restores the earlier proposal)
+	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: { createdAt: string } | null };
 
 const FIELD_LABELS: Record<"title" | "language" | "pace" | "folder" | "material" | "difficulty", string> = { title: "Class name", language: "Class language", pace: "Class pace", folder: "Folder", material: "Class material", difficulty: "Problem size" };
 const LANGUAGE_NAMES: Record<string, string> = { en: "English", nb: "Norwegian" };
@@ -88,7 +90,18 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 	if (change.kind === "teaching-note") {
 		const n = change.after ?? change.before!;
 		const verb = change.action === "added" ? "Saved to class notes" : change.action === "updated" ? "Changed · Teaching note" : "Removed · Teaching note";
-		return { eyebrow: verb, title: n.text, lines: [n.mode ? `Followed ${modeLabel(n.mode)}` : "Every session of this class follows it"] };
+		// WP11 review 1, finding 15: a removed note's scope is in the past tense (the class no longer follows it)
+		const scope = change.action === "removed"
+			? n.mode ? `Was followed ${modeLabel(n.mode)}; no session follows it now` : "Sessions of this class no longer follow it"
+			: n.mode ? `Followed ${modeLabel(n.mode)}` : "Every session of this class follows it";
+		return { eyebrow: verb, title: n.text, lines: [scope] };
+	}
+	if (change.kind === "redraft") {
+		return {
+			eyebrow: "Skill map · Re-draft",
+			title: change.instruction,
+			lines: [change.previous ? "Replaces the proposal that was waiting; Undo puts it back" : "The new map waits for your approval under Skill map"],
+		};
 	}
 	if (change.kind === "focus") {
 		const entries = Object.entries(change.after);

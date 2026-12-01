@@ -51,6 +51,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	// WP11: the class's teaching notes, frozen at birth, are server-owned too
 	if (held?.classNotes) settings.classNotes = held.classNotes;
 	if (held?.classNotesSeen) settings.classNotesSeen = held.classNotesSeen;
+	// WP11 review 1, finding 8: Feedback held over an open question is the server's too (never from the body)
+	if (held?.heldFeedback) settings.heldFeedback = held.heldFeedback;
+	else delete settings.heldFeedback;
 	stores.chatStore.saveSettings(id, settings);
 	return Response.json({ settings });
 }

@@ -51,6 +51,8 @@ const CHANGE_TOOLS: ReadonlySet<string> = new Set([
 	"class_note_save",
 	"class_note_remove",
 	"skill_focus_set",
+	// WP11 review 1, finding 11: a re-draft has its card too
+	"skill_map_redraft",
 ]);
 
 /** Tools that pose a question: the dock shows them live, the transcript only once answered. */

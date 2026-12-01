@@ -303,6 +303,17 @@ export function classNotesUpdate(known: KnownClassNotes, live: readonly Teaching
 	};
 }
 
+/** Every teaching note (and the material kind) a session follows now, as an update states it: this list replaces any
+ *  earlier one and the `<class-notes>` block's. Pure. */
+export function inForceLines(state: KnownClassNotes, mode: string): string[] {
+	const tag = (n: KnownNote) => `${quoted(n.text)}${n.mode ? ` (${modeLabel(n.mode)})` : ""}`;
+	const lines = [state.notes.length > 0 ? "Every teaching note in force for this session now (this list replaces any earlier one, including the <class-notes> block's):" : "No teaching note of the class is in force for this session now (this replaces any earlier list, including the <class-notes> block's)."];
+	for (const n of state.notes) lines.push(`- ${tag(n)}`);
+	const material = materialLine(state.material, mode);
+	lines.push(material ? `Material in force: ${material}` : "Material in force: mixed (judge per skill).");
+	return lines;
+}
+
 /** The update's model-facing text: one bracketed note. */
 export function classNotesUpdateText(u: ClassNotesUpdate, mode: string): string {
 	const parts: string[] = ["[The class's teaching notes changed since this session started (from the class page, Short question or another session). Follow them from now on; they override the learner profile and the default method, as the <class-notes> rules say, and never accuracy or honest grading. Do not mention this note; just teach accordingly."];
@@ -314,6 +325,9 @@ export function classNotesUpdateText(u: ClassNotesUpdate, mode: string): string 
 		const line = materialLine(u.material.after, mode);
 		parts.push(line ? `The class's material kind changed. ${line}` : "The class's material kind is now mixed: judge per skill whether it is reasoning or memorization.");
 	}
+	// WP11 review 1, finding 2: the COMPLETE set in force, so a compaction that drops an earlier update (or the session's
+	// own earlier write) never leaves the model short of a note the server believes it has (`state` says it has them all)
+	parts.push(...inForceLines(u.state, mode));
 	return `${parts.join("\n")}]`;
 }
 
