@@ -367,7 +367,7 @@ describe("4. a rollback step that fails is reported; Undo all checks every chang
 	it("final re-check 1: the failed-start settle (no turn messages) keeps a saved class Feedback as a note", async () => {
 		const { courseId } = approvedCourse();
 		const chatId = session(courseId, "practice");
-		const marker = feedbackMarkerFor({ type: "feedback", text: "Fewer analogies, please", scope: "class", requestId: "rq_start" } as never, "class");
+		const marker = feedbackMarkerFor({ type: "feedback", text: "Fewer analogies, please", scope: "class", requestId: "rq_start" } as never);
 		chatStore.saveMessages(chatId, [...chatStore.getChat(chatId)!.messages, marker as LhMessage]);
 		// what the handler's finally does when the input is saved but the turn never started
 		assert.equal(fallback.settleClassFeedback(chatId, new Set()), true);

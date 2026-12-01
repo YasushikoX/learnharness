@@ -319,6 +319,16 @@ function linkRuns(): Map<string, AbortController> {
 /** How many linking runs are going (the idle check reads this). */
 export const lectureLinkCount = (): number => linkRuns().size;
 export const lectureLinking = (courseId: string): boolean => linkRuns().has(courseId);
+const LINK_SETTLE_KEY = Symbol.for("lh.courseLectureLinkSettles");
+function linkSettles(): Map<string, Promise<void>> {
+	const g = globalThis as Record<symbol, Map<string, Promise<void>> | undefined>;
+	g[LINK_SETTLE_KEY] ??= new Map();
+	return g[LINK_SETTLE_KEY];
+}
+/** Resolves when no linking run is going for the class (a restarted one included); the startup catch-up waits on it. */
+export async function whenLectureLinkingSettled(courseId: string): Promise<void> {
+	while (lectureLinking(courseId)) await (linkSettles().get(courseId) ?? Promise.resolve());
+}
 export function abortLectureLinking(courseId: string): void {
 	linkRuns().get(courseId)?.abort();
 }
@@ -415,13 +425,18 @@ export function startLectureLinking(courseId: string): Result<CourseRecord> {
 	if (linkRuns().has(courseId)) return { ok: false, status: 409, error: "The skills are already being placed" };
 	const controller = new AbortController();
 	linkRuns().set(courseId, controller);
-	void runLinking(courseId, controller).then(
+	const settle = runLinking(courseId, controller).then(
 		(again) => {
 			linkRuns().delete(courseId);
 			if (again && !controller.signal.aborted) maybeLinkLectures(courseId);
 		},
-		() => linkRuns().delete(courseId),
-	);
+		() => {
+			linkRuns().delete(courseId);
+		},
+	).finally(() => {
+		if (linkSettles().get(courseId) === settle) linkSettles().delete(courseId);
+	});
+	linkSettles().set(courseId, settle);
 	return { ok: true, value: course };
 }
 

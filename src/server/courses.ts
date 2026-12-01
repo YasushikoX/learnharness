@@ -1016,6 +1016,32 @@ export function courseWeighing(courseId: string): boolean {
 	return weighRuns().has(courseId);
 }
 
+/** Each live pass's settling (after a stale run's restart is started): the startup catch-up waits on it, one class at a time. */
+const WEIGH_SETTLE_KEY = Symbol.for("lh.courseWeighSettles");
+function weighSettles(): Map<string, Promise<void>> {
+	const g = globalThis as Record<symbol, Map<string, Promise<void>> | undefined>;
+	g[WEIGH_SETTLE_KEY] ??= new Map();
+	return g[WEIGH_SETTLE_KEY];
+}
+
+/** Resolves when no "Read exams" pass runs for the class (at once when none does), a restarted one included. */
+export async function whenWeighSettled(courseId: string): Promise<void> {
+	while (courseWeighing(courseId)) await (weighSettles().get(courseId) ?? Promise.resolve());
+}
+
+/** Upgrading existing classes (server/class-catch-up.ts): while held, an approval starts no background job of its own,
+ *  so the catch-up can activate every pending draft first and then start the model work one class at a time. Synchronous
+ *  only: nothing else runs while it is held. */
+let jobsHeld = 0;
+export function withClassJobsHeld<T>(fn: () => T): T {
+	jobsHeld++;
+	try {
+		return fn();
+	} finally {
+		jobsHeld--;
+	}
+}
+
 /** Start the "Read exams" pass on demand, even if the last pass used the same files. */
 export function startCourseWeighing(courseId: string): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
@@ -1087,7 +1113,7 @@ function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInp
 	const controller = new AbortController();
 	weighRuns().set(courseId, controller);
 	const updated = stores.courseStore.updateCourse(courseId, { weightsError: undefined })!;
-	void runWeigh(courseId, controller, snapshot)
+	const settle = runWeigh(courseId, controller, snapshot)
 		.finally(() => weighRuns().delete(courseId))
 		.then((stale) => {
 			if (stale) {
@@ -1103,7 +1129,11 @@ function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInp
 			// is not left on "Reading the exams…"
 			if (!courseWeighing(courseId)) emit("courses-changed", {});
 		})
-		.catch((error: unknown) => console.error(`[course ${courseId}] could not settle the exam read:`, error));
+		.catch((error: unknown) => console.error(`[course ${courseId}] could not settle the exam read:`, error))
+		.finally(() => {
+			if (weighSettles().get(courseId) === settle) weighSettles().delete(courseId);
+		});
+	weighSettles().set(courseId, settle);
 	return updated;
 }
 
@@ -1210,7 +1240,7 @@ async function runWeigh(courseId: string, controller: AbortController, snapshot?
  *  restarted or crashed mid-draft — the status is on disk, the run only in
  *  memory) would spin forever with its Draft button disabled. Settle it
  *  the way a failed draft settles, and say what happened. */
-function healOrphanDraft(course: CourseRecord): CourseRecord {
+export function healOrphanDraft(course: CourseRecord): CourseRecord {
 	if (course.status !== "drafting" || draftRuns().has(course.id)) return course;
 	return (
 		stores.courseStore.updateCourse(course.id, {
@@ -1462,9 +1492,12 @@ export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolea
 		if (id && typeof d.cite === "string" && d.cite.trim()) skillCites[id] = d.cite.trim().slice(0, 200);
 	}
 	const updated = stores.courseStore.updateCourse(courseId, { skills: skillIds, draft: undefined, status: "active", error: undefined, skillCites: Object.keys(skillCites).length > 0 ? skillCites : undefined, ...(coverage ? { coverage } : {}) })!;
-	// WP9: place the new map's skills in the lectures (in the background; it never blocks anything)
-	maybeLinkLectures(courseId);
-	maybeWeighCourse(courseId);
+	// WP9: place the new map's skills in the lectures (in the background; it never blocks anything). The startup catch-up
+	// holds both and starts them itself, one class at a time.
+	if (jobsHeld === 0) {
+		maybeLinkLectures(courseId);
+		maybeWeighCourse(courseId);
+	}
 	return { ok: true, value: updated };
 }
 
