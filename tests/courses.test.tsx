@@ -730,7 +730,8 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.equal(learn.value.prompt, "I want to learn to: Do b");
 		const record = chatStore.getChat(learn.value.id)!;
 		assert.equal(record.kind, undefined, "Learn is a teach session");
-		assert.deepEqual(record.course, { courseId, mode: "learn", skillIds: [b] });
+		// class redesign phase 1: the lesson's required depth is frozen on the link (no class entry, mixed material: apply)
+		assert.deepEqual(record.course, { courseId, mode: "learn", skillIds: [b], depths: { [b]: "apply" } });
 		assert.equal(record.messages.length, 1);
 		const marker = record.messages[0] as unknown as { customType: string; content: string };
 		assert.equal(marker.customType, "graph-context");
@@ -919,13 +920,13 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.deepEqual(chatStore.getChat(known.value.id)!.course!.skillIds, [b]);
 	});
 
-	it("a chosen set refuses a locked skill, a stranger, an empty choice and any mode but practice", async () => {
+	it("a chosen set takes a locked skill (class redesign phase 1); it refuses a stranger, an empty choice and any mode but practice", async () => {
 		const { courseId, a, b } = approvedCourse();
-		// nothing learned yet: A is next up, B and C are locked
+		// nothing learned yet: A is next up, B and C are locked; what B builds on is advice, not a lock
 		const locked = courses.createCourseSession(courseId, "practice", undefined, undefined, [a, b]);
-		assert.ok(!locked.ok);
-		assert.equal(locked.status, 409);
-		assert.match(locked.error, /locked/);
+		assert.ok(locked.ok, "a locked skill may be practiced");
+		assert.deepEqual([...chatStore.getChat(locked.value.id)!.course!.skillIds].sort(), [a, b].sort());
+		assert.ok(courses.createCourseSession(courseId, "practice", b).ok, "and practiced alone");
 		const stranger = courses.createCourseSession(courseId, "practice", undefined, undefined, ["sk_nope"]);
 		assert.ok(!stranger.ok);
 		assert.equal(stranger.status, 400);
@@ -1094,14 +1095,17 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.equal(courses.courseForTurn(plain.id), undefined);
 	});
 
-	it("drafting refuses without curriculum, and a change request needs a draft", () => {
+	it("drafting refuses without curriculum; feedback with no draft waiting re-plans with the learner's words (class redesign phase 1)", async () => {
 		const course = courseStore.createCourse("Empty");
 		const none = courses.startCourseDraft(course.id);
 		assert.ok(!none.ok && none.status === 400);
 		materialStore.add(course.id, { kind: "text", name: "c.md", ext: ".md", bytes: new TextEncoder().encode("# C") });
 		materialStore.update(course.id, materialStore.list(course.id)[0]!.id, { status: "ready", profile: "P" });
+		// a draft activates as it lands, so "Edit map" feedback usually finds none: it starts a re-plan instead of a 400
 		const feedback = courses.startCourseDraft(course.id, "split it");
-		assert.ok(!feedback.ok && feedback.status === 400);
+		assert.ok(feedback.ok, "feedback without a draft is a request");
+		for (let i = 0; i < 200 && courses.courseDrafting(course.id); i++) await new Promise((r) => setTimeout(r, 5));
+		assert.equal(courses.courseDrafting(course.id), false, "the run settles (no model in tests)");
 		assert.ok(!courses.startCourseDraft("course_nope").ok);
 	});
 

@@ -376,7 +376,8 @@ describe("D: a malformed record never throws out of approval, an edit, the page 
 			assert.ok(cov.draftUnassigned(fresh));
 			cov.approvalProposal(fresh, RINGS);
 			assert.ok(courses.courseForTurn(lesson));
-			assert.ok(courses.createCourseSession(course.id, "learn", skill).ok);
+			// class redesign phase 1: unassigned terms no longer refuse approval, so a readable draft replaces the map
+			assert.ok(courses.createCourseSession(course.id, "learn", approved.ok ? approved.value.skills[0]! : skill).ok);
 		});
 	}
 	it("a malformed course record (skills, coverage) and a malformed chat link and message", () => {

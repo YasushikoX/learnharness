@@ -307,6 +307,10 @@ export function pruneStaleSkills(mapping: CoverageMapping, skills: ReadonlySet<s
  * Core entries with no assigned or excluded item refuse approval (returned as `unassigned`), unless `leaveReason` is
  * given (the student's explicit "leave N terms unassigned"): then each becomes an excluded item with that reason. A
  * draft key that resolves to no skill is removed and reported in `displaced`.
+ *
+ * Class redesign phase 1: `opts.keepUnresolved` (every approval the server makes now: the map activates on its own) never
+ * refuses: core entries with no decision stay UNRESOLVED (no item, shown as unassigned on the class page for the learner
+ * to assign or exclude), never turned into exclusions the learner did not make. `leaveReason` still wins when given.
  */
 export function approveCoverage(
 	draft: CoverageMapping | null | undefined,
@@ -314,6 +318,7 @@ export function approveCoverage(
 	glossary: CoverageGlossary | null | undefined,
 	leaveReason: string | null,
 	now: string,
+	opts: { keepUnresolved?: boolean } = {},
 ): { ok: true; coverage: CourseCoverage } | { ok: false; unassigned: CoverageGlossaryEntry[] } {
 	const proposal = draft ?? { items: [], links: [] };
 	const dropped: CoverageDropped[] = [...(proposal.displaced ?? [])];
@@ -326,7 +331,7 @@ export function approveCoverage(
 	const links = proposal.links.map((g) => [...g]);
 	const resolved = resolveCoverage({ items, links }, glossary, null);
 	let out = items;
-	if (resolved.unassigned.length > 0) {
+	if (resolved.unassigned.length > 0 && !(leaveReason === null && opts.keepUnresolved)) {
 		if (leaveReason === null) return { ok: false, unassigned: resolved.unassigned };
 		const left = new Set(resolved.unassigned.map((e) => e.id));
 		// an item whose skills all fell away is replaced, not doubled
