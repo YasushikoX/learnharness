@@ -18,7 +18,7 @@ const GHOST = buttonVariants({ variant: "ghost", size: "sm" });
 
 /** What a PUT of depths returns (server/class-depth.ts DepthChangeRecord); Undo names the change by `changeId` (the
  *  server reverts what it stored, never a before-state from here). */
-export type DepthChange = { assessmentId?: string; before: Record<string, unknown>; after: Record<string, unknown> };
+export type DepthChange = { assessmentId?: string; before: Record<string, unknown>; after: Record<string, unknown>; lowered?: Array<{ skillId: string; exams: Depth; reason?: string }> };
 
 export interface SkillDepthApi {
 	/** Set (`null`: take the learner's entry off) the depth of one skill for the class. */
@@ -119,8 +119,11 @@ export function useSkillDepthEdits(courseId: string, onChanged: () => void, onEr
 		async (skillId: string, depth: Depth | null, label: string) => {
 			const res = await send({ edits: { [skillId]: depth } });
 			if (res) {
-				const { changeId } = (await res.json()) as { change: DepthChange; changeId?: string };
-				setLast(typeof changeId === "string" ? { changeId, label } : null);
+				const { change, changeId } = (await res.json()) as { change: DepthChange; changeId?: string };
+				// owner rule (S4 review 3): lowered below what the exams ask is applied, and said
+				const lowered = change?.lowered?.[0];
+				const said = lowered ? `${label}. The exams ask for ${DEPTH_LABELS[lowered.exams]}${lowered.reason ? ` (${lowered.reason})` : ""}` : label;
+				setLast(typeof changeId === "string" ? { changeId, label: said } : null);
 			}
 			onChanged();
 		},

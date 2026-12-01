@@ -820,7 +820,7 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 
 /** A course's language: its own stamp, else the CURRENT default language (a course made before
  *  languages has none) — unlike a lesson, whose missing stamp means English. */
-function courseLanguage(course: CourseRecord): LessonLanguage {
+export function courseLanguage(course: CourseRecord): LessonLanguage {
 	return course.language ?? stores.settingsStore.readSettings()?.general?.language ?? DEFAULT_LESSON_LANGUAGE;
 }
 

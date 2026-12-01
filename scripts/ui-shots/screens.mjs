@@ -221,7 +221,7 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await toggleSkill("sk_light");
 		await visible(testId("depth-editor-sk_light"));
 		await (await visible(testId("skill-sk_light"))).evaluate(node => node.scrollIntoView({ block: "center" }));
-		await capture(81, "class-skill-depth-learner", "A depth the learner set (Recognize): the pill is solid, the menu offers Let the exams decide, the line says Set by you.", { around: [testId("skill-sk_light")], pad: 64 });
+		await capture(81, "class-skill-depth-learner", "A locked skill opened: a depth the learner set (Recognize, solid pill, Let the exams decide, Set by you), and Learn, Practice and Check (CR1 final pass).", { around: [testId("skill-sk_light")], pad: 64 });
 		await toggleSkill("sk_light");
 
 		await visible(testId("course-pace"));
@@ -384,6 +384,10 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		// class redesign phase 1 (S4): the grouped card close up, and the Feedback with the tutor's reply
 		await capture(82, "feedback-applied-card", "S4: one Feedback, three changes: problem size (this session too), the proton gradient at apply (the exams ask to derive it), a teaching note; Undo all and a row Undo each.", testId("feedback-changes"));
 		await capture(83, "feedback-reply", "S4: the Feedback card, the grouped changes and the tutor's one-line \"Got it:\" reply naming what changed.", { around: [testId("teaching-feedback"), testId("feedback-changes")], pad: 120 });
+		// CR1 final pass (S4 review 1): a Feedback the tutor answered without applying it, kept as a teaching note
+		await visit(`/chat/${ids.quiz}`, testId("teaching-feedback-fallback"));
+		await (await visible(testId("teaching-feedback"))).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await capture(84, "feedback-fallback-card", "A Feedback the tutor did not apply (a reply in prose only): its words kept as a class teaching note, with Undo.", { around: [testId("teaching-feedback")], pad: 64 });
 		await visit(`/chat/${ids.practice}?feedback=1`, testId("feedback-popover"));
 		await capture(71, "feedback-popover", "Feedback beside Finish: what should change, This class (only in practice) or Only this session.", { around: [testId("session-feedback"), testId("feedback-popover")], pad: 24 });
 		await page.setViewport(narrow);

@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { conditionsLines, conditionsSummary, dayLabel, DEPTH_LABELS, difficultyInfo, isClassMaterial, isDifficulty, KIND_LABELS, MATERIAL_LABELS, modeLabel, STANCE_LABELS, WEIGHT_LABELS, type Assessment, type ClassPosition, type Depth, type ExamConditions, type Lecture, type SkillWeightValue, type TeachingNoteMode } from "@/src/core";
 import { RotateCcwIcon } from "lucide-react";
 import { useNotifyHub } from "@/components/server-events";
+import { useSettingsSaved } from "@/components/settings-signal";
 import { cn } from "@/lib/utils";
 
 /**
@@ -40,7 +41,7 @@ export type ClassChangeData =
 	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null }
 	// class redesign phase 1 (S4, feedback changes anything): this session's own pace or problem size, and a line of the
 	// learner's general profile
-	| { kind: "session-setting"; courseId: string; chatId: string; field: "pace" | "difficulty"; before: string | null; after: string | null }
+	| { kind: "session-setting"; courseId: string; chatId: string; field: "pace" | "difficulty" | "language"; before: string | null; after: string | null; followsClass?: true }
 	| { kind: "profile"; courseId: string; line: string; before: string | null; after: string | null };
 
 type DepthEntry = { depth: Depth; source: "estimated" | "exams" | "learner"; reason?: string };
@@ -93,7 +94,8 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 		return { eyebrow: FIELD_LABELS[change.field], title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`, ...(change.session ? ["This session follows it now too"] : [])] };
 	}
 	if (change.kind === "session-setting") {
-		const label = change.field === "pace" ? "Pace" : "Problem size";
+		const label = change.field === "pace" ? "Pace" : change.field === "language" ? "Language" : "Problem size";
+		if (change.followsClass) return { eyebrow: `${label} · This session`, title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`, "Now as the class has it"] };
 		return { eyebrow: `${label} · This session only`, title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`, "The class keeps its own"] };
 	}
 	if (change.kind === "profile") {
@@ -276,6 +278,43 @@ export function useClassChange(chatId: string, toolCallId: string) {
 
 type CardStatus = "applied" | "changed" | "undone" | null;
 
+/** A status read landing on the cards: an Undo done here stays "undone" (a later read of "changed" is the same thing
+ *  said less exactly). Pure. */
+export function statusesAfterRead(prev: readonly CardStatus[], keys: readonly string[], all: Readonly<Record<string, "applied" | "changed">>): CardStatus[] {
+	return keys.map((k, i) => (prev[i] === "undone" ? "undone" : (all[k] ?? prev[i] ?? null)));
+}
+
+/** S4 review 5: which status reads may land. Only the newest read started lands, none while an Undo runs (it starts a
+ *  read of its own when it ends), and a second Undo while one runs is refused. Pure state, held in a ref. */
+export function cardReadGate() {
+	let seq = 0;
+	let undoing = false;
+	return {
+		/** A read starts: its ticket. */
+		read: () => ++seq,
+		/** May this read's answer land? */
+		lands: (ticket: number) => ticket === seq && !undoing,
+		/** An Undo starts (false: one already runs); every read in flight is dropped. */
+		beginUndo: () => {
+			if (undoing) return false;
+			undoing = true;
+			seq++;
+			return true;
+		},
+		endUndo: () => {
+			undoing = false;
+		},
+	};
+}
+
+/** The cards right after Undo `i` went through (S4 review 5: optimistic, so no read in flight can re-offer it). A grouped
+ *  card's keys are the group's, then `<group>.<n>` per row: "Undo all" undoes every row; a row's Undo ends "Undo all".
+ *  Pure. */
+export function statusesAfterUndo(prev: readonly CardStatus[], keys: readonly string[], i: number): CardStatus[] {
+	const grouped = keys.length > 1 && keys.slice(1).every((k) => k.startsWith(`${keys[0]}.`));
+	return prev.map((s, j) => (j === i || (grouped && i === 0) ? "undone" : grouped && j === 0 ? "changed" : s));
+}
+
 /** Several cards' (or one grouped card's rows') status and Undo, by key, from one status request. After an Undo every
  *  key is read again (undoing all of a group changes its rows; undoing a row ends the group's "Undo all"). */
 export function useClassChanges(chatId: string, keys: readonly string[]) {
@@ -283,40 +322,49 @@ export function useClassChanges(chatId: string, keys: readonly string[]) {
 	const [status, setStatus] = useState<CardStatus[]>(() => keys.map(() => null));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// S4 review 5: only the newest status read lands (an older one in flight never re-enables "Undo all"), none while an
+	// Undo runs, and a second click while one runs does nothing
+	const gate = useRef(cardReadGate()).current;
 	const load = useCallback(() => {
+		const mine = gate.read();
 		fetch(`/api/chats/${encodeURIComponent(chatId)}/class-changes`, { cache: "no-store" })
 			.then((r) => (r.ok ? (r.json() as Promise<Record<string, "applied" | "changed">>) : null))
 			.then((all) => {
-				if (!all) return;
-				setStatus((prev) => keyList.split("\n").map((k, i) => (prev[i] === "undone" ? "undone" : (all[k] ?? prev[i] ?? null))));
+				if (!all || !gate.lands(mine)) return;
+				setStatus((prev) => statusesAfterRead(prev, keyList.split("\n"), all));
 			})
 			.catch(() => {});
-	}, [chatId, keyList]);
+	}, [chatId, keyList, gate]);
 	useEffect(() => load(), [load]);
 	const hub = useNotifyHub();
 	useEffect(() => {
 		if (!hub) return;
-		const offs = [hub.subscribe("turn-settled", () => load()), hub.subscribe("courses-changed", () => load())];
+		// S4 review 10: a session's own pace and the profile live outside the class: their writes say record-changed
+		const offs = [hub.subscribe("turn-settled", () => load()), hub.subscribe("courses-changed", () => load()), hub.subscribe("record-changed", (p) => p.chatId === chatId && load())];
 		return () => offs.forEach((off) => off());
-	}, [hub, load]);
+	}, [hub, load, chatId]);
+	useSettingsSaved((section) => {
+		if (section === "lesson" || section === "learner") load();
+	});
 	const undo = async (i: number) => {
-		const key = keyList.split("\n")[i];
-		if (key === undefined) return;
+		const all = keyList.split("\n");
+		const key = all[i];
+		if (key === undefined || !gate.beginUndo()) return;
 		setBusy(true);
 		setError(null);
 		try {
 			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/class-changes/${encodeURIComponent(key)}`, { method: "POST" });
 			if (res.ok) {
-				setStatus((prev) => prev.map((s, j) => (j === i ? "undone" : s)));
-				load();
+				setStatus((prev) => statusesAfterUndo(prev, all, i));
 			} else {
 				setError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Could not undo");
-				load();
 			}
 		} catch {
 			setError("Could not reach the server — try again.");
 		} finally {
+			gate.endUndo();
 			setBusy(false);
+			load();
 		}
 	};
 	return { status, busy, error, undo };

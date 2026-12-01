@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CourseRecord } from "../core/contracts.ts";
 import type { LhMarkerMessage, LhMessage } from "../core/native-messages.ts";
 import { newClassNotesUpdateMarker } from "../core/native-messages.ts";
@@ -9,6 +10,7 @@ import {
 	classNotesUpdate,
 	classNotesUpdateText,
 	cleanNoteText,
+	isClassMaterial,
 	knownClassNotes,
 	liveTeachingNotes,
 	noteModeOf,
@@ -62,6 +64,13 @@ export function teachingNotesOf(courseId: string): TeachingNote[] | null {
 export function parseNoteMode(raw: unknown): { ok: true; mode: TeachingNoteMode | null } | { ok: false; error: string } {
 	if (raw === null || raw === undefined || raw === "" || raw === "all") return { ok: true, mode: null };
 	return raw === "learn" || raw === "practice" || raw === "review" ? { ok: true, mode: raw } : { ok: false, error: "mode must be learn, practice, review, or null for every session" };
+}
+
+/** The id of the note a class Feedback falls back to when the tutor did not apply it (S4 review 1; WP11 review 1,
+ *  finding 1 minted it the same way): from its chat and the request id, so a second settle (or a retry) finds the note
+ *  the first wrote instead of adding another. */
+export function feedbackNoteId(chatId: string, requestId: string): string {
+	return `tn_${createHash("sha256").update(`${chatId}\n${requestId}`).digest("hex").slice(0, 12)}`;
 }
 
 /** Add a note. `id` makes it idempotent: a live note with that id, from the same chat and source, is returned as the
@@ -178,6 +187,9 @@ function ownWrite(m: unknown): OwnNoteWrite[] | null {
 		else if (msg.toolName === FEEDBACK_APPLY_TOOL) changes = ((all) => (Array.isArray(all) ? all : []))((msg.details as { changes?: unknown } | null)?.changes);
 	}
 	const writes = changes.flatMap((change): OwnNoteWrite[] => {
+		// S4 review 8: a material kind this session set itself is known to it (no update note echoes it back)
+		const m = change as { kind?: unknown; field?: unknown; after?: unknown } | undefined;
+		if (m?.kind === "setting" && m.field === "material") return [{ before: null, after: null, material: isClassMaterial(m.after) ? m.after : null }];
 		const c = change as Partial<TeachingNoteChange> | undefined;
 		if (!c || c.kind !== "teaching-note") return [];
 		return [{ before: c.before ? sanitizeTeachingNote(c.before) : null, after: c.after ? sanitizeTeachingNote(c.after) : null }];

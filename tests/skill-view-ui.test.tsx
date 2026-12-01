@@ -302,7 +302,7 @@ test("the due figure reads now, tomorrow, days, or a dash", () => {
 	assert.equal(dueShort({ learned: true, reviewAt: "2026-11-17T12:00:00Z" }, at), "3 days");
 });
 
-test("row buttons live in the opened detail: next up gets Learn and Practice, learned-not-known gets Practice and Learn again, a known or context-check skill gets Practice (a context-check skill also Quick check)", async () => {
+test("row buttons live in the opened detail: next up gets Learn, Practice and Check, learned-not-known gets Practice and Learn again, a known or context-check skill gets Practice (a context-check skill also Quick check)", async () => {
 	// e: next up. f: from another course (contextCheck), learned and known as the server sends it. g: learned, not known. h: known.
 	const extra: CoursePayload = {
 		course: { id: "course_b", title: "Extra", createdAt: "t", updatedAt: "t", status: "active", skills: ["e", "f", "g", "h"] },
@@ -348,10 +348,11 @@ test("row buttons live in the opened detail: next up gets Learn and Practice, le
 	assert.equal(has("learn-e") || has("practice-e"), false, "a closed row shows no buttons");
 	await expand("e");
 	assert.ok(has("learn-e") && has("practice-e"), "next up E shows Learn and Practice");
-	assert.equal(has("check-e"), false, "next up E has no quick check");
+	assert.ok(has("check-e"), "and (CR1 final pass) a Check: a skill never learned may be checked");
 	await click("learn-e");
 	await click("practice-e");
-	assert.deepEqual(calls, [["learn", "e"], ["practice", "e"]], "E's buttons start learn and practice on E");
+	await click("check-e");
+	assert.deepEqual(calls, [["learn", "e"], ["practice", "e"], ["check", "e"]], "E's buttons start learn, practice and a check on E");
 
 	await expand("g");
 	assert.ok(has("practice-g") && has("learn-g"), "learned-not-known G shows Practice and Learn again");

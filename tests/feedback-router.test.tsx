@@ -208,8 +208,12 @@ describe("the change vocabulary: mapping table", () => {
 
 	it("over-teach: lowering below what the exams say is detected; a learner's or estimated entry is not", () => {
 		const e = (depth: "recognize" | "recall" | "apply" | "derive", source: "exams" | "learner" | "estimated", reason?: string) => ({ depth, source, updatedAt: T0, ...(reason ? { reason } : {}) });
-		assert.deepEqual(FC.loweredBelowExams({ a: e("derive", "exams", "the 2024 exam asks to derive it"), b: e("derive", "learner"), c: e("recall", "exams"), d: null }, "recall"), [{ skillId: "a", exams: "derive", reason: "the 2024 exam asks to derive it" }]);
-		assert.deepEqual(FC.loweredBelowExams({ a: e("derive", "exams") }, null), [], "default goes back to the exams");
+		const ev = (x: ReturnType<typeof e> | null) => FC.examEvidenceOf(x);
+		assert.deepEqual(FC.loweredBelowExams({ a: ev(e("derive", "exams", "the 2024 exam asks to derive it")), b: ev(e("derive", "learner")), c: ev(e("recall", "exams")), d: ev(null), f: ev(e("derive", "estimated")) }, "recall"), [{ skillId: "a", exams: "derive", reason: "the 2024 exam asks to derive it" }]);
+		assert.deepEqual(FC.loweredBelowExams({ a: ev(e("derive", "exams")) }, null), [], "default goes back to the exams");
+		// S4 review 3: the exams' result a learner entry keeps under itself is exam evidence too
+		const kept = { ...e("apply", "learner"), exams: { depth: "derive" as const, source: "exams" as const, reason: "2024 task 3", updatedAt: T0 } };
+		assert.deepEqual(FC.examEvidenceOf(kept), { depth: "derive", reason: "2024 task 3" });
 	});
 
 	it("the profile only grows by a line; a repeat adds nothing; a full note refuses", () => {
@@ -337,7 +341,8 @@ describe("Feedback in a session: the tutor applies it, in the turn it answers in
 		const tool = feedbackApplyTool(changes.sessionFeedbackPort(session(courseId, "practice"))!);
 		assert.match(tool.description, /ONE call with every change it implies/);
 		assert.match(tool.description, /Never for a one-off answer/);
-		assert.match(tool.description, /change the pace or the style first; lower a depth only when they say they don't need to know it that deeply/);
+		assert.match(tool.description, /change the pace or the style first; lower a depth only when they explicitly say they don't need it that deeply, or that the exam itself only asks for less/);
+		assert.match(tool.description, /Exam pressure alone[\s\S]*changes the pace or the style, never the depth/);
 		assert.match(tool.description, /profile only when they say it holds for ALL their classes/);
 		assert.match(tool.description, /scope: class \(the default\) unless they chose only this session/);
 		assert.match(N.teachingFeedbackText({ text: "too slow", scope: "class" }), /ONE feedback_apply call \(scope "class"\)[\s\S]*teaching note in their words for whatever fits no setting[\s\S]*change the pace or the style first[\s\S]*starts "Got it:" and names what changed/);

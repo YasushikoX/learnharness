@@ -2,12 +2,13 @@ import type { CourseRecord } from "../core/contracts.ts";
 import type { SessionSettingField } from "../core/feedback-changes.ts";
 import { normalizeLearnerNote } from "../core/learner.ts";
 import { isLessonLanguage } from "../core/language.ts";
-import { PACES, type Pace } from "../core/pace.ts";
+import { classSessionPace, PACES, type Pace } from "../core/pace.ts";
 import { isClassMaterial } from "../core/class-notes.ts";
 import { isDifficulty, DIFFICULTIES } from "../core/difficulty.ts";
 import type { ClassField } from "../agent/tools/class-facts.ts";
-import { parseFolderField, parseTitleField, renameCourse, setCourseFolder, setCourseLanguage, setCoursePace } from "./courses.ts";
+import { courseLanguage, parseFolderField, parseTitleField, renameCourse, setCourseFolder, setCourseLanguage, setCoursePace } from "./courses.ts";
 import { setCourseDifficulty, setCourseMaterial } from "./class-notes.ts";
+import { emit } from "../core/events.ts";
 import { stores } from "./stores.ts";
 
 /**
@@ -80,13 +81,31 @@ export function writeSetting(courseId: string, field: ClassField, value: string 
 	return out ? { ok: true, value: out } : { ok: false, status: 404, error: "Unknown course" };
 }
 
+/** The settings a running session reads per turn that a class change also reaches (S4 review 6: language too). */
+export type SessionStampField = SessionSettingField | "language";
+
 /** A session's own setting (null: absent, the default). */
-export function sessionSettingOf(chatId: string, field: SessionSettingField): string | null {
+export function sessionSettingOf(chatId: string, field: SessionStampField): string | null {
 	return (stores.chatStore.getChat(chatId)?.settings?.[field] as string | undefined) ?? null;
 }
 
-/** Set (or, null, drop) one of a session's own settings: read fresh by every turn, so its next turn follows it. */
-export function writeSessionSetting(chatId: string, field: SessionSettingField, value: string | null): Result<{ before: string | null; after: string | null }> {
+/** What a session of this class is stamped with at birth for one field (S4 review 6: what "back to the default" means for
+ *  a running session): pace, the class's, else an explicitly saved global default, else the class default (efficient);
+ *  problem size, the class's (absent: the global default); language, the class's. */
+export function sessionDefaultOf(course: CourseRecord, field: SessionStampField): string | null {
+	switch (field) {
+		case "pace":
+			return classSessionPace(undefined, course.pace, stores.settingsStore.readSettings()?.general?.pace);
+		case "difficulty":
+			return course.difficulty ?? null;
+		case "language":
+			return courseLanguage(course);
+	}
+}
+
+/** Set (or, null, drop) one of a session's own settings: read fresh by every turn, so its next turn follows it. Emits
+ *  record-changed so the session's toolbar shows it at once (S4 review 10). */
+export function writeSessionSetting(chatId: string, field: SessionStampField, value: string | null): Result<{ before: string | null; after: string | null }> {
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat) return { ok: false, status: 404, error: "Unknown chat" };
 	const settings = { ...(chat.settings ?? {}) } as Record<string, unknown>;
@@ -94,6 +113,7 @@ export function writeSessionSetting(chatId: string, field: SessionSettingField, 
 	if (value === null) delete settings[field];
 	else settings[field] = value;
 	stores.chatStore.saveSettings(chatId, settings as NonNullable<typeof chat.settings>);
+	emit("record-changed", { chatId });
 	return { ok: true, value: { before, after: value } };
 }
 

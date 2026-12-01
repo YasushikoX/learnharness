@@ -3,14 +3,14 @@ import { courseAssessments } from "../core/assessments.ts";
 import { liveTeachingNotes, noteModeOf } from "../core/class-notes.ts";
 import type { Depth } from "../core/depth.ts";
 import type { ConditionsEdit } from "../core/depth-edit.ts";
-import { changeWords, loweredBelowExams, planFeedback, profileWithLine, resolveAssessmentRef, resolveNoteRef, resolveSkillRefs, SESSION_SETTING_FIELDS, type FeedbackChange, type FeedbackScope, type SessionSettingField } from "../core/feedback-changes.ts";
+import { changeTargetKeys, changeWords, planFeedback, profileWithLine, resolveAssessmentRef, resolveNoteRef, resolveSkillRefs, SESSION_SETTING_FIELDS, type FeedbackChange, type FeedbackScope, type SessionSettingField } from "../core/feedback-changes.ts";
 import type { SkillFocusState } from "../core/skill-focus.ts";
 import { mergeSkillLines } from "../core/skills.ts";
 import type { TeachingNoteMode } from "../core/class-notes.ts";
 import type { ClassChange, FeedbackOutcome, FeedbackPort } from "../agent/tools/class-facts.ts";
 import { addTeachingNote, removeTeachingNote, setSkillFocus, updateTeachingNote } from "./class-notes.ts";
 import { setConditions, setSkillDepths } from "./class-depth.ts";
-import { learnerNoteOf, settingOf, writeLearnerNote, writeSessionSetting, writeSetting } from "./feedback-writes.ts";
+import { learnerNoteOf, sessionDefaultOf, sessionSettingOf, settingOf, writeLearnerNote, writeSessionSetting, writeSetting, type SessionStampField } from "./feedback-writes.ts";
 import { stores } from "./stores.ts";
 
 /**
@@ -21,7 +21,7 @@ import { stores } from "./stores.ts";
  * back what this call wrote, so a feedback lands whole or not at all. Each change is a card row with Undo.
  */
 
-type Out = { ok: true; value: FeedbackOutcome } | { ok: false; error: string };
+type Out = { ok: true; value: FeedbackOutcome } | { ok: false; error: string; partial?: true };
 
 /** One planned change, resolved against the class (ids found), ready to write. */
 type Op =
@@ -33,7 +33,9 @@ type Op =
 	| { op: "focus"; ids: string[]; state: SkillFocusState | null }
 	| { op: "depth"; ids: string[]; depth: Depth | null; assessmentId?: string; reason?: string }
 	| { op: "conditions"; assessmentId?: string; edit: ConditionsEdit | null }
-	| { op: "profile"; line: string; next: string };
+	| { op: "profile"; line: string; next: string }
+	/** S4 review 9: nothing to write (what it names is already so) */
+	| { op: "already"; words: string };
 
 function skillsOf(course: CourseRecord): Array<{ id: string; name: string }> {
 	const all = new Map(mergeSkillLines(stores.skillStore.readSkillLines()).map((s) => [s.id, s]));
@@ -72,10 +74,11 @@ function resolve(c: FeedbackChange, target: "class" | "session" | "global", cour
 			return n.ok ? { ok: true, op: { op: "note-remove", id: n.id } } : n;
 		}
 		case "setting": {
-			const sessionField = (SESSION_SETTING_FIELDS as readonly string[]).includes(c.field);
+			// S4 review 6: the session the learner said it in follows a new class pace / problem size / language at once (its
+			// own stamp is read every turn), a reset to the default included
+			const sessionField = (SESSION_SETTING_FIELDS as readonly string[]).includes(c.field) || c.field === "language";
 			if (target === "session") return { ok: true, op: { op: "session-setting", field: c.field as SessionSettingField, value: c.value } };
-			// the session the learner said it in follows a new class pace / problem size at once (its own stamp is read every turn)
-			return { ok: true, op: { op: "setting", field: c.field, value: c.value, alsoSession: inSession && sessionField && c.value !== null } };
+			return { ok: true, op: { op: "setting", field: c.field, value: c.value, alsoSession: inSession && sessionField } };
 		}
 		case "focus": {
 			const s = skillIds(c.skills);
@@ -95,13 +98,15 @@ function resolve(c: FeedbackChange, target: "class" | "session" | "global", cour
 		}
 		case "profile": {
 			const next = profileWithLine(learnerNoteOf() ?? undefined, c.text);
+			// S4 review 9: a line the profile already has is no change (no card, no Undo)
+			if (next !== null && next === (learnerNoteOf() ?? "")) return { ok: true, op: { op: "already", words: `the profile line ${JSON.stringify(c.text)} (already in their profile)` } };
 			return next === null ? { ok: false, error: "the learner's general profile note is full: save it as a class teaching note instead, or ask them to shorten their note in Settings → Learner" } : { ok: true, op: { op: "profile", line: c.text, next } };
 		}
 	}
 }
 
 /** Write one resolved change; the change its card shows. */
-function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boolean }): { ok: true; change: ClassChange } | { ok: false; error: string } {
+function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boolean }): { ok: true; change: ClassChange } | { ok: true; change: null; already: string } | { ok: false; error: string } {
 	const { courseId, chatId } = ctx;
 	const names = (course: CourseRecord) => Object.fromEntries(skillsOf(course).map((s) => [s.id, s.name]));
 	switch (op.op) {
@@ -121,11 +126,26 @@ function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boole
 			const course = stores.courseStore.getCourse(courseId);
 			if (!course) return { ok: false, error: "the class was deleted" };
 			const before = settingOf(course, op.field);
+			const sessionField = op.field as SessionStampField;
+			// the running session's value after the change: the class's new value, or (a reset) what a new session of the
+			// class is stamped with (S4 review 6: efficient pace, the class's problem size, never "thorough" by absence)
+			const sessionValue = (c: CourseRecord) => settingOf(c, op.field) ?? sessionDefaultOf(c, sessionField);
+			if (before === op.value) {
+				// S4 review 9: the class already holds it: no class change; the session follows it if it differs
+				if (!op.alsoSession) return { ok: true, change: null, already: `${op.field} ${op.value ?? "default"} (the class already has it)` };
+				const want = sessionValue(course);
+				if (sessionSettingOf(chatId, sessionField) === want) return { ok: true, change: null, already: `${op.field} ${op.value ?? "default"} (already so)` };
+				const s = writeSessionSetting(chatId, sessionField, want);
+				if (!s.ok) return s;
+				return { ok: true, change: { kind: "session-setting", courseId, chatId, field: sessionField, ...s.value, followsClass: true } };
+			}
 			const out = writeSetting(courseId, op.field, op.value);
 			if (!out.ok) return out;
 			const after = settingOf(out.value, op.field);
 			if (!op.alsoSession) return { ok: true, change: { kind: "setting", courseId, field: op.field, before, after } };
-			const session = writeSessionSetting(chatId, op.field as SessionSettingField, after);
+			const want = sessionValue(out.value);
+			if (sessionSettingOf(chatId, sessionField) === want) return { ok: true, change: { kind: "setting", courseId, field: op.field, before, after } };
+			const session = writeSessionSetting(chatId, sessionField, want);
 			if (!session.ok) {
 				writeSetting(courseId, op.field, before, true);
 				return session;
@@ -133,7 +153,12 @@ function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boole
 			return { ok: true, change: { kind: "setting", courseId, field: op.field, before, after, session: { chatId, ...session.value } } };
 		}
 		case "session-setting": {
-			const out = writeSessionSetting(chatId, op.field, op.value);
+			// S4 review 6: "back to the default" for this session is the class's own (what a new session gets), never absence
+			const course = stores.courseStore.getCourse(courseId);
+			if (!course) return { ok: false, error: "the class was deleted" };
+			const value = op.value ?? sessionDefaultOf(course, op.field);
+			if (sessionSettingOf(chatId, op.field) === value) return { ok: true, change: null, already: `this session's ${op.field} ${value ?? "default"} (already so)` };
+			const out = writeSessionSetting(chatId, op.field, value);
 			return out.ok ? { ok: true, change: { kind: "session-setting", courseId, chatId, field: op.field, ...out.value } } : out;
 		}
 		case "focus": {
@@ -143,11 +168,11 @@ function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boole
 		}
 		case "depth": {
 			const edits = Object.fromEntries(op.ids.map((id) => [id, op.depth]));
+			// the shared depth writer says what this lowered below the exams (S4 review 3: every path sees it)
 			const out = setSkillDepths(courseId, edits, { ...(op.assessmentId ? { assessmentId: op.assessmentId } : {}), ...(op.reason ? { reason: op.reason } : {}) });
 			if (!out.ok) return out;
 			const { change, course, assessmentTitle } = out.value;
-			const lowered = loweredBelowExams(change.before, op.depth);
-			return { ok: true, change: { kind: "depth", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}), names: names(course), ...(lowered.length > 0 ? { lowered } : {}) } };
+			return { ok: true, change: { kind: "depth", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}), names: names(course) } };
 		}
 		case "conditions": {
 			const out = setConditions(courseId, op.assessmentId, op.edit, { source: "chat", ...(op.edit?.reason ? { reason: op.edit.reason } : {}) });
@@ -159,15 +184,18 @@ function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boole
 			const out = writeLearnerNote(op.next);
 			return out.ok ? { ok: true, change: { kind: "profile", courseId, line: op.line, ...out.value } } : out;
 		}
+		case "already":
+			return { ok: true, change: null, already: op.words };
 	}
 }
 
 /**
  * The feedback port of one class chat: a class session (not the placement test: it measures and is not taught) or a
  * Short question conversation. Null otherwise. `revert` takes one written change back (server/class-changes.ts, the
- * Undo path), injected so a feedback that fails midway is taken back whole.
+ * Undo path; null when done, else why not), injected so a feedback that fails midway is taken back whole — and a step
+ * that cannot be taken back is reported, never hidden behind "nothing was changed" (S4 review 4).
  */
-export function feedbackPortFor(chatId: string, revert: (change: ClassChange) => void): FeedbackPort | null {
+export function feedbackPortFor(chatId: string, revert: (change: ClassChange) => string | null): FeedbackPort | null {
 	const link = stores.chatStore.getChat(chatId)?.course;
 	if (!link || noteModeOf(link.mode) === null) return null;
 	const courseId = link.courseId;
@@ -190,22 +218,39 @@ export function feedbackPortFor(chatId: string, revert: (change: ClassChange) =>
 				if (!r.ok) return { ok: false, error: `change ${i + 1} (${change.kind}): ${r.error}` };
 				ops.push(r.op);
 			}
+			// S4 review 2: two changes may not edit the same thing once names, titles and quoted notes are read as ids
+			const seen = new Set<string>();
+			for (const op of ops) {
+				for (const k of changeTargetKeys(op)) {
+					if (seen.has(k)) return { ok: false, error: `two changes edit the same thing (${k.replace(/:+/g, " ").trim()}): merge them into one` };
+					seen.add(k);
+				}
+			}
 			const written: ClassChange[] = [];
+			const alreadySet: string[] = [];
 			for (const op of ops) {
 				const out = write(op, { courseId, chatId, inSession });
 				if (!out.ok) {
+					const stuck: string[] = [];
 					for (const c of [...written].reverse()) {
+						let problem: string | null;
 						try {
-							revert(c);
+							problem = revert(c);
 						} catch (err) {
-							console.error(`[chat ${chatId}] feedback change not taken back:`, err);
+							problem = err instanceof Error ? err.message : String(err);
+						}
+						if (problem) {
+							console.error(`[chat ${chatId}] feedback change not taken back:`, problem);
+							stuck.push(`${c.kind}${"field" in c ? ` ${c.field}` : ""} (${problem})`);
 						}
 					}
+					if (stuck.length > 0) return { ok: false, partial: true, error: `${out.error}; the changes before it were taken back except ${stuck.join("; ")}: those are still changed (the class page shows them)` };
 					return { ok: false, error: `${out.error}; nothing was changed` };
 				}
-				written.push(out.change);
+				if (out.change) written.push(out.change);
+				else alreadySet.push(out.already);
 			}
-			return { ok: true, value: { changes: written, notStored } };
+			return { ok: true, value: { changes: written, notStored, ...(alreadySet.length > 0 ? { alreadySet } : {}) } };
 		},
 	};
 }

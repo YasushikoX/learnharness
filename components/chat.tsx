@@ -2246,7 +2246,7 @@ export function Chat({
 												return <SketchDisputeLine key={pi} data={part.data as { sketchId?: unknown; text?: unknown }} />;
 											case "data-teaching-feedback":
 												// WP11: the learner's Feedback (S4: the tutor applies it; a Feedback from before S4 keeps its note's Undo)
-												return <TeachingFeedbackCard key={pi} chatId={chatId} data={part.data as { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown }} />;
+												return <TeachingFeedbackCard key={pi} chatId={chatId} data={part.data as { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; fallback?: boolean }} />;
 											case "data-lesson-finished":
 												return <LessonFinishedLine key={pi} skill={lessonSkill} lesson={isLesson} request={(part.data as { request?: boolean } | null)?.request === true} />;
 											default:

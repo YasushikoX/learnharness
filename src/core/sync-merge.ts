@@ -214,15 +214,32 @@ function concludeGrades(message: unknown): unknown[] | null {
 	return Array.isArray(grades) && grades.length > 0 ? grades : null;
 }
 
-/** "Grade again" is the one edit of an earlier message: it writes grades into a conclude result that had
- *  none. Where the two copies hold the same message, the graded one is kept, whichever side it is on. */
+/** How far a class Feedback marker is settled (S4 review 1, server/feedback-fallback.ts): 0 not yet, 1 its words saved
+ *  as a fallback note (`change`), 2 that note superseded by the tutor's own feedback_apply (`superseded`). Null when the
+ *  message is not a Feedback marker. */
+function feedbackSettled(message: unknown): number | null {
+	if (!isObj(message) || message.role !== "custom" || message.customType !== "teaching-feedback") return null;
+	const d = isObj(message.details) ? message.details : {};
+	return d.superseded === true ? 2 : d.change !== undefined ? 1 : 0;
+}
+
+/** "Grade again" is one edit of an earlier message: it writes grades into a conclude result that had none. Where the two
+ *  copies hold the same message, the graded one is kept, whichever side it is on. The other (S4): settling a class
+ *  Feedback marker; the further-settled copy is kept. */
 function keepGraded(chosen: unknown[], other: readonly unknown[]): unknown[] {
-	return chosen.map((m, i) => (i < other.length && concludeGrades(m) === null && concludeGrades(other[i]) !== null ? other[i] : m));
+	return chosen.map((m, i) => {
+		if (i >= other.length) return m;
+		if (concludeGrades(m) === null && concludeGrades(other[i]) !== null) return other[i];
+		const a = feedbackSettled(m);
+		const b = feedbackSettled(other[i]);
+		return a !== null && b !== null && idOf(m) === idOf(other[i]) && b > a ? other[i] : m;
+	});
 }
 
 /**
  * Messages are append-only (nothing regenerates or deletes one, and the only
- * edit is "Grade again" writing grades into a conclude result, see keepGraded), so
+ * edits are "Grade again" writing grades into a conclude result and a class
+ * Feedback marker being settled, see keepGraded), so
  * two copies of a chat are normally one a prefix of the other: take the
  * longer. The one exception is a compaction marker (upstream v0.6.1): it is
  * inserted where the summarized chat ended, before any message that arrived

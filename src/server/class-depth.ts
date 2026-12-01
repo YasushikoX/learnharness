@@ -1,8 +1,13 @@
 import type { CourseRecord } from "../core/contracts.ts";
 import { assessmentCovers, assessmentScope, courseAssessments, isTombstone, readAssessmentEntries, sanitizeAssessment, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { PATHS } from "../../config.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import type { Depth, ExamConditions, SkillDepth, SkillDepths } from "../core/depth.ts";
 import { editSkillDepths, isDepth, sanitizeExamConditions, sanitizeSkillDepths } from "../core/depth-data.ts";
+import { examEvidenceOf, loweredBelowExams } from "../core/feedback-changes.ts";
 import { applyConditionsEdit, depthEntry, hasConditionsEdit, parseConditionsEdit, sameConditions, sameDepthEntry, type ConditionsEdit } from "../core/depth-edit.ts";
 import { stampAfter, updateAssessment, writeAssessmentEntries } from "./assessments.ts";
 import { stores } from "./stores.ts";
@@ -27,6 +32,9 @@ export interface DepthChangeRecord {
 	after: Record<string, SkillDepth | null>;
 	addedToScope?: string[];
 	scopeWasUnmapped?: true;
+	/** Owner rule (S4 review 3): skills this lowered below what the exams say (applied anyway, but said, on every path:
+	 *  feedback_apply, skill_depth_set and the class page). */
+	lowered?: Array<{ skillId: string; exams: Depth; reason?: string }>;
 }
 
 /** One conditions change: the class-wide default, or one assessment's. */
@@ -34,6 +42,9 @@ export interface ConditionsChangeRecord {
 	assessmentId?: string;
 	before: ExamConditions | null;
 	after: ExamConditions | null;
+	/** The assessment had no conditions at all before (not an explicit clear): Undo restores that absence, so "Read exams"
+	 *  may fill them again (an explicit `null` is the learner's clear, which a job never fills). */
+	beforeAbsent?: true;
 }
 
 const fail = (status: number, error: string): { ok: false; status: number; error: string } => ({ ok: false, status, error });
@@ -53,12 +64,13 @@ function storedAssessment(courseId: string, id: string): Result<Assessment> {
 /** Write the fields given over a stored assessment, and ONLY those (CR1 review fix 2): a field left out is kept verbatim,
  *  a stored `conditions: null` included. A cleared depth map is written `{}` and cleared conditions `null`: the explicit
  *  clears a sync keeps past an older build's copy (core/sync-merge.ts). */
-function writeAssessmentFields(courseId: string, item: Assessment, fields: { skillDepths?: SkillDepths; conditions?: ExamConditions | null; skillIds?: string[] }): CourseRecord | null {
+function writeAssessmentFields(courseId: string, item: Assessment, fields: { skillDepths?: SkillDepths; conditions?: ExamConditions | null | "absent"; skillIds?: string[] }): CourseRecord | null {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return null;
 	const next: Assessment = { ...item, updatedAt: stampAfter(item.updatedAt) };
 	if (fields.skillDepths !== undefined) next.skillDepths = fields.skillDepths;
-	if (fields.conditions !== undefined) next.conditions = fields.conditions;
+	if (fields.conditions === "absent") delete next.conditions;
+	else if (fields.conditions !== undefined) next.conditions = fields.conditions;
 	if (fields.skillIds !== undefined) next.skillIds = fields.skillIds;
 	return writeAssessmentEntries(courseId, upsertEntry<AssessmentEntry>(readAssessmentEntries(course.assessments), next));
 }
@@ -94,6 +106,19 @@ export function setSkillDepths(courseId: string, edits: Record<string, Depth | n
 	const unknown = ids.filter((id) => !course.skills.includes(id));
 	if (unknown.length > 0) return fail(400, `not a skill of this class: ${unknown.join(", ")}`);
 	const now = stampAfter();
+	// S4 review 3: what the exams say before the edit, per skill: the assessment's own evidence, else the class's (a
+	// learner entry keeps the exams' result under itself)
+	const classDepths = sanitizeSkillDepths(course.skillDepths);
+	const loweredBy = (own: Record<string, SkillDepth> | undefined) => {
+		const out: DepthChangeRecord["lowered"] = [];
+		const byDepth = new Map<Depth, string[]>();
+		for (const id of ids) {
+			const d = edits[id];
+			if (d) byDepth.set(d, [...(byDepth.get(d) ?? []), id]);
+		}
+		for (const [d, list] of byDepth) out.push(...loweredBelowExams(Object.fromEntries(list.map((id) => [id, examEvidenceOf(own?.[id]) ?? examEvidenceOf(classDepths[id])])), d));
+		return out.length > 0 ? { lowered: out } : {};
+	};
 	if (opts.assessmentId) {
 		const item = storedAssessment(courseId, opts.assessmentId);
 		if (!item.ok) return item;
@@ -108,6 +133,7 @@ export function setSkillDepths(courseId: string, edits: Record<string, Depth | n
 			before: Object.fromEntries(ids.map((id) => [id, depthEntry(held, id)])),
 			after: Object.fromEntries(ids.map((id) => [id, next[id] ?? null])),
 			...(added.length > 0 ? { addedToScope: added, ...(unmapped ? { scopeWasUnmapped: true as const } : {}) } : {}),
+			...loweredBy(sanitizeSkillDepths(held)),
 		};
 		return { ok: true, value: { change, course: out, assessmentTitle: item.value.title } };
 	}
@@ -115,7 +141,7 @@ export function setSkillDepths(courseId: string, edits: Record<string, Depth | n
 	const next = editSkillDepths(held, edits, now, opts.reason);
 	const out = stores.courseStore.updateCourse(courseId, { skillDepths: Object.keys(next).length > 0 ? next : undefined });
 	if (!out) return fail(404, "Unknown course");
-	const change: DepthChangeRecord = { before: Object.fromEntries(ids.map((id) => [id, depthEntry(held, id)])), after: Object.fromEntries(ids.map((id) => [id, next[id] ?? null])) };
+	const change: DepthChangeRecord = { before: Object.fromEntries(ids.map((id) => [id, depthEntry(held, id)])), after: Object.fromEntries(ids.map((id) => [id, next[id] ?? null])), ...loweredBy(undefined) };
 	return { ok: true, value: { change, course: out } };
 }
 
@@ -189,13 +215,47 @@ export function revertDepthChange(courseId: string, change: DepthChangeRecord): 
 
 /** Page changes kept for Undo, newest last; the oldest go past this many (a page's Undo note is offered right after its
  *  change, so a short memory is enough). */
-const PAGE_CHANGES_MAX = 200;
+export const PAGE_CHANGES_MAX = 200;
+
+type PageChange = { courseId: string; change: DepthChangeRecord };
+
+/** Where the page's changes are kept across a restart (this device only: data/page-changes/ is not synced). */
+const pageChangesFile = () => path.join(/* turbopackIgnore: true */ PATHS.data, "page-changes", "depth.json");
 
 /** The changes the class page made, by id: the page's Undo names one by id, and the server reverts what IT stored (bound
- *  to the class), never a before-state the client sends. Kept across hot reloads. */
-function pageChanges(): Map<string, { courseId: string; change: DepthChangeRecord }> {
-	const g = globalThis as { __lhDepthPageChanges?: Map<string, { courseId: string; change: DepthChangeRecord }> };
-	return (g.__lhDepthPageChanges ??= new Map());
+ *  to the class), never a before-state the client sends. Read from disk once (a restart keeps them, capped), kept across
+ *  hot reloads. */
+function pageChanges(): Map<string, PageChange> {
+	const g = globalThis as { __lhDepthPageChanges?: Map<string, PageChange> };
+	if (g.__lhDepthPageChanges) return g.__lhDepthPageChanges;
+	const all = new Map<string, PageChange>();
+	try {
+		const raw = JSON.parse(fs.readFileSync(pageChangesFile(), "utf8")) as unknown;
+		if (Array.isArray(raw))
+			for (const e of raw as Array<{ id?: unknown; courseId?: unknown; change?: unknown }>) {
+				if (typeof e?.id === "string" && typeof e.courseId === "string" && e.change && typeof e.change === "object") all.set(e.id, { courseId: e.courseId, change: e.change as DepthChangeRecord });
+			}
+	} catch {
+		// none yet, or unreadable: no Undo to offer from before the restart
+	}
+	while (all.size > PAGE_CHANGES_MAX) all.delete(all.keys().next().value!);
+	return (g.__lhDepthPageChanges = all);
+}
+
+function savePageChanges(all: Map<string, PageChange>): void {
+	try {
+		const file = pageChangesFile();
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		writeFileAtomicSync(file, JSON.stringify([...all].map(([id, v]) => ({ id, ...v }))));
+	} catch (err) {
+		// the change itself is saved with the class; only its Undo after a restart is lost
+		console.error("[class-depth] page change for Undo not saved:", err);
+	}
+}
+
+/** Forget the in-memory copy (tests: a restart). */
+export function forgetPageChangesCache(): void {
+	delete (globalThis as { __lhDepthPageChanges?: unknown }).__lhDepthPageChanges;
 }
 
 /** Remember a change the page made; returns the id its Undo names. */
@@ -204,6 +264,7 @@ export function rememberDepthChange(courseId: string, change: DepthChangeRecord)
 	const all = pageChanges();
 	all.set(id, { courseId, change });
 	while (all.size > PAGE_CHANGES_MAX) all.delete(all.keys().next().value!);
+	savePageChanges(all);
 	return id;
 }
 
@@ -213,7 +274,10 @@ export function revertPageDepthChange(courseId: string, changeId: unknown): Resu
 	const stored = pageChanges().get(changeId);
 	if (!stored || stored.courseId !== courseId) return fail(404, "No change to undo");
 	const out = revertDepthChange(courseId, stored.change);
-	if (out.ok) pageChanges().delete(changeId);
+	if (out.ok) {
+		pageChanges().delete(changeId);
+		savePageChanges(pageChanges());
+	}
 	return out;
 }
 
@@ -235,10 +299,11 @@ export function setConditions(courseId: string, assessmentId: string | undefined
 		const item = storedAssessment(courseId, assessmentId);
 		if (!item.ok) return item;
 		const before = sanitizeExamConditions(item.value.conditions) ?? null;
+		const beforeAbsent = item.value.conditions === undefined;
 		const out = updateAssessment(courseId, item.value.id, { conditions: edit === null ? null : { ...edit, ...(opts.reason && !edit.reason ? { reason: opts.reason } : {}) } }, opts.source ?? "manual");
 		if (!out.ok) return out;
 		const now = stores.courseStore.getCourse(courseId)!;
-		return { ok: true, value: { change: { assessmentId: item.value.id, before, after: heldConditions(now, item.value.id) ?? null }, course: now, assessmentTitle: item.value.title } };
+		return { ok: true, value: { change: { assessmentId: item.value.id, before, after: heldConditions(now, item.value.id) ?? null, ...(beforeAbsent && before === null ? { beforeAbsent: true as const } : {}) }, course: now, assessmentTitle: item.value.title } };
 	}
 	const before = sanitizeExamConditions(course.examConditions) ?? null;
 	const next = edit === null ? undefined : applyConditionsEdit(before ?? undefined, edit, stampAfter(before?.updatedAt), opts.reason);
@@ -259,8 +324,9 @@ export function revertConditionsChange(courseId: string, change: ConditionsChang
 	if (conditionsChangeStatus(course, change) !== "applied") return fail(409, "This was already undone or changed since");
 	if (change.assessmentId) {
 		const item = liveAssessment(course, change.assessmentId)!;
-		// only the conditions (CR1 review fix 2): back to none is an explicit null, the depth map stays verbatim
-		const out = writeAssessmentFields(courseId, item, { conditions: change.before });
+		// only the conditions (CR1 review fix 2): back to none is an explicit null, the depth map stays verbatim; a first
+		// edit of an assessment that had none goes back to none at all (a job may fill it again)
+		const out = writeAssessmentFields(courseId, item, { conditions: change.before === null && change.beforeAbsent ? "absent" : change.before });
 		return out ? { ok: true, value: out } : fail(404, "Unknown course");
 	}
 	const out = stores.courseStore.updateCourse(courseId, { examConditions: change.before ?? undefined });

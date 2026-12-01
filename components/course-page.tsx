@@ -753,6 +753,16 @@ export function CourseBody({
 			</button>
 		</>
 	);
+	/** A skill never learned (next up, not examined, or locked): Learn, Practice, or a short Check of whether it is
+	 *  already there (CR1 final pass: the server allows a check on a skill never learned, a locked one included). */
+	const learnPracticeCheck = (s: CourseSkillView) => (
+		<>
+			{learnPractice(s)}
+			<button type="button" className={cn(BTN, "lh-touch")} disabled={busy} data-testid={`check-${s.id}`} onClick={() => onStart("check", s.id)}>
+				Check
+			</button>
+		</>
+	);
 	const practiceLearnAgain = (s: CourseSkillView) => (
 		<>
 			<button type="button" className={cn(BTN, "lh-touch")} disabled={busy} data-testid={`practice-${s.id}`} onClick={() => onStart("practice", s.id)}>
@@ -791,11 +801,11 @@ export function CourseBody({
 	const actionsFor = (s: CourseSkillView) => {
 		if (skippedIds.has(s.id)) return unskipAction(s);
 		if (contextIds.has(s.id)) return contextActions(s);
-		if (nextUpIds.has(s.id)) return learnPractice(s);
+		if (nextUpIds.has(s.id)) return learnPracticeCheck(s);
 		if (s.learned && !s.known) return practiceLearnAgain(s);
 		if (s.learned && s.known) return practiceOnly(s);
-		// class redesign phase 1: a locked skill may be learned or practiced (the row says what it builds on)
-		if (!s.learned && s.missing.length > 0) return learnPractice(s);
+		// class redesign phase 1: a locked skill may be learned, practiced or checked (the row says what it builds on)
+		if (!s.learned && s.missing.length > 0) return learnPracticeCheck(s);
 		return undefined;
 	};
 	const draftNames = new Map((course.draft?.skills ?? []).map((s) => [s.key, s.name]));
@@ -990,7 +1000,7 @@ export function CourseBody({
 								) : (
 									<RowList>
 										{list(data.nextUp).map((s) => (
-											<SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPractice(s)} />
+											<SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPracticeCheck(s)} />
 										))}
 									</RowList>
 								)}
@@ -1005,7 +1015,7 @@ export function CourseBody({
 									<p className="mb-2 text-xs text-muted-foreground">The sources never use these in an exam, and nothing examined builds on them. You can still learn them.</p>
 									<RowList>
 										{list(data.notExamined).map((s) => (
-											<SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPractice(s)} />
+											<SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPracticeCheck(s)} />
 										))}
 									</RowList>
 								</details>
@@ -1077,7 +1087,7 @@ export function CourseBody({
 										<ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
 										Locked<span className={HEAD_COUNT}>{lockedList.length}</span>
 									</summary>
-									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPractice(s)} />)}</RowList>
+									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPracticeCheck(s)} />)}</RowList>
 								</details>
 							)}
 

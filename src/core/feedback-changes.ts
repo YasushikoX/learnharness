@@ -48,6 +48,9 @@ export type SessionSettingField = (typeof SESSION_SETTING_FIELDS)[number];
 export const FEEDBACK_CHANGES_MAX = 12;
 /** One profile line's most characters (the whole note holds LEARNER_NOTE_MAX). */
 export const PROFILE_LINE_MAX = 300;
+/** The most skills one change may name, and the longest reference (an id, a name, a title, a quoted note) (S4 review 11). */
+export const FEEDBACK_SKILLS_MAX = 40;
+export const FEEDBACK_REF_MAX = 200;
 
 export type FeedbackScope = "class" | "session";
 
@@ -68,6 +71,10 @@ export type FeedbackChange =
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
 const strList = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? [...new Set((v as string[]).map((x) => x.trim()).filter(Boolean))] : undefined);
+/** S4 review 11: a reference too long to be one is refused, not cut. */
+const refTooLong = (...refs: Array<string | undefined>): boolean => refs.some((r) => r !== undefined && r.length > FEEDBACK_REF_MAX);
+const skillsError = (skills: string[] | undefined): string | null =>
+	!skills || skills.length === 0 ? "name the skills (ids or names)" : skills.length > FEEDBACK_SKILLS_MAX ? `at most ${FEEDBACK_SKILLS_MAX} skills in one change` : refTooLong(...skills) ? `a skill reference holds at most ${FEEDBACK_REF_MAX} characters` : null;
 
 /** Is `value` a valid value for a setting field (null: back to the default; language has no default to go back to)? */
 export function settingValueError(field: FeedbackSettingField, value: unknown): string | null {
@@ -103,8 +110,11 @@ export function parseFeedbackChange(raw: unknown): { ok: true; change: FeedbackC
 		case "note_edit": {
 			const note = str(raw.note);
 			if (!note) return fail("give the note to change (its text as quoted, or its id)");
+			if (note.length > NOTE_TEXT_MAX) return fail(`the note reference holds at most ${NOTE_TEXT_MAX} characters`);
 			const text = raw.text === undefined ? undefined : cleanNoteText(raw.text);
 			if (text === "") return fail("the new text is empty (to drop the note, use note_remove)");
+			// S4 review 11: as strict as a new note (never cut short silently)
+			if (typeof raw.text === "string" && raw.text.trim().length > NOTE_TEXT_MAX) return fail(`a note holds at most ${NOTE_TEXT_MAX} characters`);
 			const m = mode(raw.mode);
 			if (!m.ok) return fail("mode must be all, learn, practice or review");
 			if (text === undefined && m.mode === undefined) return fail("give the new text or mode");
@@ -112,6 +122,7 @@ export function parseFeedbackChange(raw: unknown): { ok: true; change: FeedbackC
 		}
 		case "note_remove": {
 			const note = str(raw.note);
+			if (note && note.length > NOTE_TEXT_MAX) return fail(`the note reference holds at most ${NOTE_TEXT_MAX} characters`);
 			return note ? { ok: true, change: { kind, note } } : fail("give the note to remove (its text as quoted, or its id)");
 		}
 		case "setting": {
@@ -124,24 +135,32 @@ export function parseFeedbackChange(raw: unknown): { ok: true; change: FeedbackC
 		}
 		case "focus": {
 			const skills = strList(raw.skills);
-			if (!skills || skills.length === 0) return fail("name the skills (ids or names)");
+			const skillsErr = skillsError(skills);
+			if (skillsErr) return fail(skillsErr);
 			if (raw.state !== "focus" && raw.state !== "skip" && raw.state !== "normal") return fail("state must be focus, skip or normal");
-			return { ok: true, change: { kind, skills, state: raw.state } };
+			return { ok: true, change: { kind, skills: skills!, state: raw.state } };
 		}
 		case "depth": {
 			const skills = strList(raw.skills);
-			if (!skills || skills.length === 0) return fail("name the skills (ids or names)");
+			const skillsErr = skillsError(skills);
+			if (skillsErr) return fail(skillsErr);
 			const depth = raw.depth === "default" || raw.depth === null ? null : (DEPTHS as readonly unknown[]).includes(raw.depth) ? (raw.depth as Depth) : undefined;
 			if (depth === undefined) return fail("depth must be recognize, recall, apply, derive or default");
 			const assessment = str(raw.assessment);
+			if (refTooLong(assessment)) return fail(`an assessment reference holds at most ${FEEDBACK_REF_MAX} characters`);
 			const reason = str(raw.reason);
-			return { ok: true, change: { kind, skills, depth, ...(assessment ? { assessment } : {}), ...(reason ? { reason } : {}) } };
+			return { ok: true, change: { kind, skills: skills!, depth, ...(assessment ? { assessment } : {}), ...(reason ? { reason } : {}) } };
 		}
 		case "conditions": {
 			const assessment = str(raw.assessment);
+			if (refTooLong(assessment)) return fail(`an assessment reference holds at most ${FEEDBACK_REF_MAX} characters`);
 			if (raw.clearAll === true) return { ok: true, change: { kind, ...(assessment ? { assessment } : {}), edit: null } };
 			const fields = ["aids", "givenFormulas", "minutes", "showWork", "format"] as const;
-			const cleared = Array.isArray(raw.clear) ? raw.clear.filter((f): f is (typeof fields)[number] => (fields as readonly unknown[]).includes(f)) : [];
+			// S4 review 11: a field to clear that is not one is refused (never silently dropped)
+			if (raw.clear !== undefined && !Array.isArray(raw.clear)) return fail(`clear must be a list of ${fields.join(", ")}`);
+			const unknownClear = Array.isArray(raw.clear) ? raw.clear.filter((f) => !(fields as readonly unknown[]).includes(f)) : [];
+			if (unknownClear.length > 0) return fail(`clear holds ${unknownClear.map((f) => JSON.stringify(f)).join(", ")}: it takes ${fields.join(", ")}`);
+			const cleared = Array.isArray(raw.clear) ? (raw.clear as Array<(typeof fields)[number]>) : [];
 			const parsed = parseConditionsEdit({
 				...Object.fromEntries(fields.filter((f) => raw[f] !== undefined).map((f) => [f, raw[f]])),
 				...Object.fromEntries(cleared.map((f) => [f, null])),
@@ -261,12 +280,47 @@ export function resolveNoteRef(ref: string, notes: ReadonlyArray<{ id: string; t
 	return part.length === 1 ? part[0]!.id : null;
 }
 
-/** Owner rule (over-teach rather than under-teach): the skills whose depth this change LOWERS below what the class's
- *  exams say. The change is applied anyway (the learner asked), but the tutor must tell them ("the 2024 exam asks to
- *  derive this — lowered anyway, say so if you want it back"). Pure. */
-export function loweredBelowExams(before: Readonly<Record<string, SkillDepth | null>>, depth: Depth | null): Array<{ skillId: string; exams: Depth; reason?: string }> {
+/** What the exams say about one skill's depth in one layer (an assessment's override, or the class): the layer's own
+ *  exams entry, or the exams result a learner entry keeps under itself (`exams`). Null when that layer has no exam
+ *  evidence. Pure. */
+export function examEvidenceOf(entry: SkillDepth | null | undefined): { depth: Depth; reason?: string } | null {
+	if (!entry) return null;
+	const e = entry.source === "exams" ? entry : entry.source === "learner" && entry.exams?.source === "exams" ? entry.exams : null;
+	return e ? { depth: e.depth, ...(e.reason ? { reason: e.reason } : {}) } : null;
+}
+
+/** Owner rule (over-teach rather than under-teach): the skills a depth edit LOWERS below what the exams say. `evidence`
+ *  per skill: the effective exam evidence before the edit (the assessment's, else the class's: server/class-depth.ts reads
+ *  it). The change is applied anyway (the learner asked), but they are told ("the 2024 exam asks to derive this — lowered
+ *  anyway, say so if you want it back"). Pure. */
+export function loweredBelowExams(evidence: Readonly<Record<string, { depth: Depth; reason?: string } | null>>, depth: Depth | null): Array<{ skillId: string; exams: Depth; reason?: string }> {
 	if (depth === null) return [];
-	return Object.entries(before).flatMap(([skillId, e]) => (e && e.source === "exams" && depthRank(e.depth) > depthRank(depth) ? [{ skillId, exams: e.depth, ...(e.reason ? { reason: e.reason } : {}) }] : []));
+	return Object.entries(evidence).flatMap(([skillId, e]) => (e && depthRank(e.depth) > depthRank(depth) ? [{ skillId, exams: e.depth, ...(e.reason ? { reason: e.reason } : {}) }] : []));
+}
+
+/** S4 review 2: the things one resolved change edits, by canonical id (after names, titles and quoted notes are read
+ *  against the class): two changes of one feedback may not edit the same thing (the later would hide the earlier from its
+ *  own Undo, and "Undo all" would never hold). Pure. */
+export function changeTargetKeys(op: { op: string; field?: string; ids?: readonly string[]; id?: string; assessmentId?: string }): string[] {
+	switch (op.op) {
+		case "setting":
+			return [`setting:${op.field}`];
+		case "session-setting":
+			return [`session-setting:${op.field}`];
+		case "focus":
+			return (op.ids ?? []).map((id) => `focus:${id}`);
+		case "depth":
+			return (op.ids ?? []).map((id) => `depth:${op.assessmentId ?? ""}:${id}`);
+		case "conditions":
+			return [`conditions:${op.assessmentId ?? ""}`];
+		case "note-edit":
+		case "note-remove":
+			return [`note:${op.id}`];
+		case "profile":
+			return ["profile"];
+		default:
+			return [];
+	}
 }
 
 /** The global learner note with one line added (it never replaces what the learner wrote), or null when it would not fit. */

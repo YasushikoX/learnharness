@@ -124,6 +124,13 @@ function quiz(start: number) {
 	const log = transcript(ids.quiz, start);
 	log.user("Can I try a prediction question on photosynthesis?");
 	enterTeaching(log, { version: 1, nodes: [{ id: "light", title: "Predict ATP and NADPH output" }], edges: [] });
+	// CR1 final pass (S4 review 1): a Feedback the tutor answered in prose without applying it: the server kept its words
+	// as a teaching note (the card says so, with Undo)
+	log.add(newTeachingFeedbackMarker(teachingFeedbackText({ text: fallbackNote.text, scope: "class" }), {
+		text: fallbackNote.text, scope: "class", courseId: ids.biology, requestId: "req_ui_fallback", fallback: true,
+		change: { kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: fallbackNote, id: fallbackNote.id, stamp: fallbackNote.updatedAt },
+	}));
+	log.assistant("Got it: a prediction first, then the explanation.");
 	log.assistant("### A prediction about photosynthesis\n\nIn an intact chloroplast, **light reactions** make ATP and NADPH. Photosystem II begins the linear path by replacing lost electrons with electrons from water.", call("call_quiz", "quiz", {
 		type: "predict", nodeId: "light", level: "apply", conceptIds: ["ATP synthase"],
 		lead: "Focus on what happens immediately after the change.",
@@ -265,16 +272,20 @@ export function uiLectures(day: number) {
 
 /** WP11: the class's teaching notes (fixture.ts), two of them written in the transcripts above, so their cards hold. */
 export let feedbackNote = { id: "tn_ui_feedback", text: "When I say I don't know, just tell me the answer and ask it again later.", source: "session" as const, chatId: ids.practice, createdAt: "", updatedAt: "" };
+/** CR1 final pass: the note a Feedback fell back to (the tutor did not apply it). */
+export let fallbackNote = { id: "tn_ui_fallback", text: "Ask me to predict before you explain anything.", source: "session" as const, chatId: ids.quiz, createdAt: "", updatedAt: "" };
 export let askNote = { id: "tn_ui_diagram", text: "Start lessons with a diagram before any words", source: "short-question" as const, mode: "learn" as const, chatId: ids.ask, createdAt: "", updatedAt: "" };
 export function uiTeachingNotes(day: number) {
 	const at = (h: number) => new Date(day - h * 3_600_000).toISOString();
 	feedbackNote = { ...feedbackNote, createdAt: at(2), updatedAt: at(2) };
 	askNote = { ...askNote, createdAt: at(2.5), updatedAt: at(2.5) };
+	fallbackNote = { ...fallbackNote, createdAt: at(6), updatedAt: at(6) };
 	return [
 		{ id: "tn_ui_steps", text: "Number the steps of every pathway; no prose paragraphs.", source: "class-page" as const, createdAt: at(80), updatedAt: at(80) },
 		{ id: "tn_ui_short", text: "Keep practice problems to one skill each.", source: "class-page" as const, mode: "practice" as const, createdAt: at(30), updatedAt: at(30) },
 		askNote,
 		feedbackNote,
+		fallbackNote,
 	];
 }
 

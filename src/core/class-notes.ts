@@ -240,6 +240,9 @@ export const TEACHING_FEEDBACK_MARKER = "teaching-feedback";
 export interface OwnNoteWrite {
 	before: TeachingNote | null;
 	after: TeachingNote | null;
+	/** S4 review 8: the session itself changed the class's material kind (a `feedback_apply` or `class_update` result):
+	 *  the kind it wrote (null: back to the default, mixed). */
+	material?: ClassMaterial | null;
 }
 
 /**
@@ -261,6 +264,7 @@ export function knownClassNotes(birth: KnownClassNotes | undefined, messages: re
 		const own = ownWrite(m);
 		// S4: one feedback_apply result may hold several note writes
 		for (const write of own === null ? [] : Array.isArray(own) ? own : [own as OwnNoteWrite]) {
+			if (write.material !== undefined) material = write.material ?? undefined;
 			if (write.before) notes.delete(write.before.id);
 			if (write.after) {
 				if (notesForMode([write.after], mode).length > 0) notes.set(write.after.id, knownOf(write.after));
@@ -338,7 +342,7 @@ export function classNotesUpdateText(u: ClassNotesUpdate, mode: string): string 
 export function teachingFeedbackText(input: { text: string; scope: "class" | "session"; mode?: TeachingNoteMode }): string {
 	const how =
 		input.scope === "class"
-			? `It is for this class. Apply it now with ONE feedback_apply call (scope "class") holding every change it implies: the class's settings where one fits (pace, problem size, depth of the skills it names, skipping or putting skills first, how its exams are sat, material), and a teaching note in their words for whatever fits no setting${input.mode ? ` (notes with mode "${input.mode}": they limited it to ${modeLabel(input.mode).replace(/^only in /, "")})` : ""}. A profile line only if they say it holds for all their classes. Over-teach rather than under-teach: if it is unclear whether they want less depth, change the pace or the style first.`
+			? `It is for this class. Apply it now with ONE feedback_apply call (scope "class") holding every change it implies: the class's settings where one fits (pace, problem size, depth of the skills it names, skipping or putting skills first, how its exams are sat, material), and a teaching note in their words for whatever fits no setting${input.mode ? ` (notes with mode "${input.mode}": they limited the notes to ${modeLabel(input.mode).replace(/^only in /, "")}; a setting it changes is the whole class's)` : ""}. A profile line only if they say it holds for all their classes. Over-teach rather than under-teach: if it is unclear whether they want less depth, change the pace or the style first; lower a depth only when they explicitly say they don't need it that deeply, or that the exam itself only asks for less (exam pressure alone changes the pace or the style).`
 			: `It is for this session only: the class keeps its settings and notes. If it is about the pace or the problem size, set this session's with ONE feedback_apply call (scope "session"); otherwise store nothing and just teach that way for the rest of this session.`;
 	return `[The learner stopped the session to give feedback on how this class is taught: ${quoted(input.text)}. ${how} It overrides the learner profile and the default method (never accuracy or honest grading). Then reply with exactly one short line that starts "Got it:" and names what changed (or what you will do differently), then go on with the session, adapted. If a problem or question is open, keep it open.]`;
 }

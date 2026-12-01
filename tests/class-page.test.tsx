@@ -191,6 +191,19 @@ describe("the class page body", () => {
 		assert.doesNotMatch(page, /setup \? <span className="flex-1" \/>/, "no empty top band on a new class");
 	});
 
+	it("CR1 final pass: a locked or never-learned row offers Learn, Practice and Check; a learned one does not offer Check", () => {
+		// a row's actions show once it is opened (client state), so the wiring is read from the source
+		const page = fs.readFileSync("components/course-page.tsx", "utf8");
+		assert.match(page, /const learnPracticeCheck = \(s: CourseSkillView\) => \(\s*<>\s*\{learnPractice\(s\)\}[\s\S]*?data-testid=\{`check-\$\{s\.id\}`\} onClick=\{\(\) => onStart\("check", s\.id\)\}>\s*Check\s*<\/button>/);
+		assert.match(page, /if \(nextUpIds\.has\(s\.id\)\) return learnPracticeCheck\(s\);/);
+		assert.match(page, /if \(!s\.learned && s\.missing\.length > 0\) return learnPracticeCheck\(s\);/);
+		assert.match(page, /list\(lockedList\)\.map\(\(s\) => <SkillRow [^>]*actions=\{learnPracticeCheck\(s\)\}/);
+		assert.match(page, /list\(data\.notExamined\)\.map\(\(s\) => \(\s*<SkillRow [^>]*actions=\{learnPracticeCheck\(s\)\}/);
+		assert.match(page, /list\(data\.nextUp\)\.map\(\(s\) => \(\s*<SkillRow [^>]*actions=\{learnPracticeCheck\(s\)\}/);
+		assert.doesNotMatch(page, /actions=\{learnPractice\(s\)\}/, "no never-learned row is left without Check");
+		assert.match(page, /if \(s\.learned && !s\.known\) return practiceLearnAgain\(s\);\s*if \(s\.learned && s\.known\) return practiceOnly\(s\);/);
+	});
+
 	it("the learned / known definitions are the Understanding heading's help, not a paragraph", () => {
 		const skill = { id: "a", name: "A", statement: "Do A", requires: [], understanding: 2, learned: true, known: false, missing: [], needsReview: false, stability: null, lastReview: null, reviewAt: null, priority: 1, weight: 1, propositions: [] };
 		const html = body(noMap({ skills: [skill as unknown as CoursePayload["skills"][number]], learning: ["a"], course: { ...noMap().course, status: "active", skills: ["a"] } }), 1);

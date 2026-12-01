@@ -75,8 +75,9 @@ import { materialsForTurn } from "./materials.ts";
 import { ensureSketchPngs, hintPagesFor, normalizePhotoSketch, persistInputSketch, resolveSketchRef, sketchImagesFor } from "./sketches.ts";
 import { courseForTurn, titleAskConversation } from "./courses.ts";
 import { classNotesUpdateFor, heldFeedbackOf, holdFeedback, releaseHeldFeedback } from "./class-notes.ts";
+import { settleClassFeedback, settleHeldFeedback } from "./feedback-fallback.ts";
 import { assertFeedbackAllowed, feedbackMarkerFor, feedbackSeen, type ChatInput } from "../core/input-events.ts";
-import { COURSE_MODE_EXTRACTS } from "../core/course-session.ts";
+import { COURSE_MODE_EXTRACTS, sessionFinishOf } from "../core/course-session.ts";
 import { finishLessonTool, finishSessionTool } from "../agent/tools/course.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
@@ -646,6 +647,8 @@ export async function handleChatInput(
 						console.error(`[chat ${chatId}] held feedback not saved:`, err);
 						return new Response("Your feedback could not be saved. Please try again.", { status: 500 });
 					}
+					// S4 review 1: a finished session reads no further input, so the class keeps the Feedback's words now
+					if (sessionFinishOf(record.messages)) settleHeldFeedback(chatId);
 					emit("record-changed", { chatId });
 					return settledTurnResponse();
 				}
@@ -1195,6 +1198,8 @@ export async function handleChatInput(
 				const persisted = stores.chatStore.getChat(chatId)?.messages ?? [];
 				reconcileUserSteers(chatId, persisted);
 				settleSteers(chatId, persisted, true, constructed);
+				// S4 review 1: a class Feedback the failed turn did not apply is kept as the class's teaching note
+				if (settleClassFeedback(chatId, new Set())) emit("record-changed", { chatId });
 			},
 			onFinish: (turnMessages, isAborted) => {
 				if (preparation && !preparation.isCurrent()) return;
@@ -1205,6 +1210,10 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
+				// S4 review 1: a class Feedback this turn read without a clean feedback_apply (Stop, an error, a reply in
+				// prose only) is kept as the class's teaching note; a Retry's feedback_apply supersedes that note. Before
+				// endTurn, so "turn-settled" reads it.
+				if (settleClassFeedback(chatId, new Set(stamped.map((m) => m.id)))) emit("record-changed", { chatId });
 				// usage log append (idempotent per turn id) — the stats bar
 				// refolds this on the client after the turn settles. The
 				// provenance message is the turn's FIRST new assistant message.

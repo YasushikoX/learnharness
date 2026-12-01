@@ -181,7 +181,7 @@ describe("1. Feedback: the turn is claimed before anything lands; one card per r
 		assert.deepEqual(markers(chatId, N.TEACHING_FEEDBACK_MARKER), []);
 	});
 
-	it("two tabs at once: one card; the server itself writes nothing to the class (the tutor applies the winner)", async () => {
+	it("two tabs at once: one card; the server writes nothing before the tutor reads it, and only the winner's words if it applies nothing", async () => {
 		const { courseId, a } = approvedCourse();
 		learn(courseId, a);
 		const chatId = session(courseId, "practice");
@@ -193,7 +193,9 @@ describe("1. Feedback: the turn is claimed before anything lands; one card per r
 		assert.equal(ok.length, 1, `one wins: ${one.status} / ${two.status}`);
 		assert.equal([one, two].filter((r) => r.status === 409).length, 1, "the other is refused");
 		assert.equal(markers(chatId, N.TEACHING_FEEDBACK_MARKER).length, 1);
-		assert.deepEqual(liveNotes(courseId), [], "a tutor that applies nothing leaves the class as it was");
+		// CR1 final pass (S4 review 1): a tutor that applies nothing leaves the Feedback's words as the class's note, once
+		const winner = markers(chatId, N.TEACHING_FEEDBACK_MARKER)[0]!.details.text;
+		assert.deepEqual(liveNotes(courseId).map((n) => n.text), [winner], "only the winning Feedback, kept as its note");
 	});
 
 	it("a failed chat write leaves nothing; the retry (same request id) writes the card once; a second retry adds nothing", async () => {

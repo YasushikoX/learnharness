@@ -181,7 +181,7 @@ export type ClassChange =
 	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null }
 	// Class redesign phase 1 (S4, feedback changes anything): one session's own pace or problem size ("only this session"),
 	// and a line added to the GLOBAL learner profile ("How I learn best"; only when the learner says it holds everywhere)
-	| { kind: "session-setting"; courseId: string; chatId: string; field: SessionSettingField; before: string | null; after: string | null }
+	| { kind: "session-setting"; courseId: string; chatId: string; field: SessionSettingField | "language"; before: string | null; after: string | null; followsClass?: true }
 	| { kind: "profile"; courseId: string; line: string; before: string | null; after: string | null };
 
 /** S4: what one `feedback_apply` call wrote (every change a card row with Undo; "Undo all" while every one holds), and
@@ -189,13 +189,16 @@ export type ClassChange =
 export interface FeedbackOutcome {
 	changes: ClassChange[];
 	notStored: string[];
+	/** S4 review 9: what the feedback named that was already so (no card, no Undo) */
+	alreadySet?: string[];
 }
 
 /** S4: the port `feedback_apply` writes through (server/feedback-apply.ts), bound to one class chat. */
 export interface FeedbackPort {
 	/** A class session (learn, practice, review, check): it has its own pace and problem size, and a scope choice. */
 	inSession: boolean;
-	apply(input: { scope: FeedbackScope; changes: unknown[] }): { ok: true; value: FeedbackOutcome } | { ok: false; error: string };
+	/** `partial`: a write failed and some earlier change of this call could not be taken back (S4 review 4) */
+	apply(input: { scope: FeedbackScope; changes: unknown[] }): { ok: true; value: FeedbackOutcome } | { ok: false; error: string; partial?: true };
 }
 
 /** What a save may carry (fields present = fields changed). */
@@ -306,7 +309,9 @@ function changeLine(change: ClassChange): string {
 		case "setting":
 			return `Changed the class's ${change.field}: ${change.before ?? "(none)"} → ${change.after ?? "(none)"}${change.session ? " (this session's too)" : ""}. ${CARD}`;
 		case "session-setting":
-			return `Changed this session's ${change.field}: ${change.before ?? "(default)"} → ${change.after ?? "(default)"} (the class keeps its own). ${CARD}`;
+			return change.followsClass
+				? `The class already had ${change.field} ${change.after ?? "(default)"}; this session now follows it too (was ${change.before ?? "(default)"}). ${CARD}`
+				: `Changed this session's ${change.field}: ${change.before ?? "(default)"} → ${change.after ?? "(default)"} (the class keeps its own). ${CARD}`;
 		case "profile":
 			return `Added to the learner's general profile ("How I learn best", for every class): "${change.line}". ${CARD}`;
 		case "self-report-retract":
@@ -496,10 +501,13 @@ const feedbackChange = Type.Object({
 	reason: Type.Optional(Type.String({ description: "depth, conditions: their words, short" })),
 });
 
+const feedbackChanges = Type.Array(feedbackChange, { minItems: 1, maxItems: FEEDBACK_CHANGES_MAX, description: "Every change the feedback implies, in one call" });
 const feedbackInput = Type.Object({
 	scope: Type.Optional(Type.String({ enum: ["class", "session"], description: "class (default): the class keeps it · session: only this session (its pace and problem size change; nothing else is stored, you just teach that way)" })),
-	changes: Type.Array(feedbackChange, { minItems: 1, maxItems: FEEDBACK_CHANGES_MAX, description: "Every change the feedback implies, in one call" }),
+	changes: feedbackChanges,
 });
+/** S4 review 7: Short question has no session, so its schema has no scope to get wrong. */
+const feedbackInputAsk = Type.Object({ changes: feedbackChanges });
 
 const FEEDBACK_VOCABULARY =
 	"Map their words to the class's settings where one fits, and keep what fits no setting as a teaching note in their words: " +
@@ -508,7 +516,7 @@ const FEEDBACK_VOCABULARY =
 	"focus / skip (\"skip the proofs, they're not on our exam\") · conditions, how an exam is sat · material (\"this class is mostly memorizing\") · language · " +
 	"note for style (\"no analogies\", \"more practice, fewer explanations\"); note_edit / note_remove to change or drop a note they take back. " +
 	"profile only when they say it holds for ALL their classes (\"always\", \"in every class\", \"in general\"); it never overrides a class setting. " +
-	"Over-teach rather than under-teach: when it is unclear whether they want less depth (\"this is too much\"), change the pace or the style first; lower a depth only when they say they don't need to know it that deeply, or name the exam.";
+	"Over-teach rather than under-teach: when it is unclear whether they want less depth (\"this is too much\"), change the pace or the style first; lower a depth only when they explicitly say they don't need it that deeply, or that the exam itself only asks for less (\"the quiz only asks to recognize these\"). Exam pressure alone (\"my midterm is tomorrow\", \"I'm short on time\") changes the pace or the style, never the depth.";
 
 /** One change as the feedback reply names it. */
 function feedbackLine(change: ClassChange): string {
@@ -522,7 +530,7 @@ function feedbackLine(change: ClassChange): string {
 export function feedbackApplyTool(port: FeedbackPort): AgentTool<typeof feedbackInput> {
 	const where = port.inSession
 		? "Use it for the learner's feedback on how THIS CLASS is taught or what it teaches: their Feedback (a bracketed note says so and gives the scope), or feedback they type here (\"this is way too detailed\", \"go faster\", \"I need to be able to derive this\"). Never for a one-off answer, a question about the material, or a fact. "
-		: "Use it for the learner's feedback on how this class is taught or what it teaches (and, only when they say it holds for every class, on how they learn in general). Facts about the class (dates, lectures, what an exam covers) keep their own tools. ";
+		: "Use it for the learner's feedback on how this class is taught or what it teaches (and, only when they say it holds for every class, on how they learn in general). Facts about the class (dates, lectures, what an exam covers) keep their own tools, and so does a direct depth edit on its own (\"set X to recall\", \"the quiz only asks to recognize X\": skill_depth_set). ";
 	const after = port.inSession
 		? " Then reply in ONE short line that starts \"Got it:\" and names what changed, and go on, taught that way."
 		: " Then say in one short sentence what you changed (the card under it has Undo).";
@@ -530,17 +538,24 @@ export function feedbackApplyTool(port: FeedbackPort): AgentTool<typeof feedback
 		name: FEEDBACK_APPLY_TOOL,
 		label: FEEDBACK_APPLY_TOOL,
 		description: `Apply the learner's feedback in ONE call with every change it implies. ${where}${FEEDBACK_VOCABULARY} Skills by id or name; assessments by id or title.${port.inSession ? " scope: class (the default) unless they chose only this session." : ""}${after}`,
-		parameters: feedbackInput,
+		// S4 review 7: Short question's schema has no scope (it has no session)
+		parameters: (port.inSession ? feedbackInput : feedbackInputAsk) as typeof feedbackInput,
 		execute: async (_id, input: Static<typeof feedbackInput>) => {
-			const scope: FeedbackScope = input.scope === "session" ? "session" : "class";
+			const scope: FeedbackScope = port.inSession && input.scope === "session" ? "session" : "class";
 			const out = port.apply({ scope, changes: input.changes });
-			if (!out.ok) return refuse(`Nothing changed: ${out.error}. Fix the call and try again.`);
-			const { changes, notStored } = out.value;
+			if (!out.ok) {
+				// S4 review 4: a failed write whose earlier changes could not all be taken back is said as it is
+				if (out.partial) return refuse(`Not all of it went through: ${out.error}. Tell the learner plainly what is still changed; do not call again for those.`);
+				return refuse(`Nothing changed: ${out.error}. Fix the call and try again.`);
+			}
+			const { changes, notStored, alreadySet = [] } = out.value;
 			const lines: string[] = [];
 			if (changes.length > 0) lines.push(`Applied ${changes.length} change${changes.length === 1 ? "" : "s"}:`, ...changes.map((c) => `- ${feedbackLine(c)}`));
+			// S4 review 9: what was already so makes no card
+			if (alreadySet.length > 0) lines.push(`Already so (nothing to change): ${alreadySet.join("; ")}.`);
 			if (notStored.length > 0) lines.push(`Not stored (only this session): ${notStored.join("; ")}. Teach that way for the rest of this session; the class keeps its settings.`);
 			lines.push(changes.length > 0 ? `The learner sees ${changes.length === 1 ? "it as a card" : "them as one card"} with Undo.${after}` : after.trim());
-			return text(lines.join("\n"), { changes, ...(notStored.length > 0 ? { notStored } : {}) });
+			return text(lines.join("\n"), { changes, ...(notStored.length > 0 ? { notStored } : {}), ...(alreadySet.length > 0 ? { alreadySet } : {}) });
 		},
 	};
 }

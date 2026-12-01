@@ -715,7 +715,7 @@ describe("the class page's Teaching notes", () => {
 		const html = renderToStaticMarkup(<FeedbackForm mode="practice" onSave={() => {}} onCancel={() => {}} />);
 		assert.match(html, /What should change in how this class is taught\?/);
 		assert.match(html, /data-testid="feedback-scope-class"[^>]*checked/);
-		assert.match(html, /Only in practice/);
+		assert.match(html, /Notes only in practice[\s\S]*settings change for the whole class/);
 		assert.match(html, /Only this session/);
 		assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*data-testid="feedback-save"/, "nothing to save yet");
 		assert.match(renderToStaticMarkup(<FeedbackForm mode="practice" stopping onSave={() => {}} onCancel={() => {}} />), /Stopping the tutor…/);

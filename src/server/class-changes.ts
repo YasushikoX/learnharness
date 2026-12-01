@@ -125,7 +125,7 @@ export function changeStatus(course: CourseRecord, change: ClassChange): ChangeS
 			return conditionsChangeStatus(course, change);
 		// class redesign phase 1 (S4): a session's own setting, and the global profile, are read where they live
 		case "session-setting":
-			return sessionSettingOf(change.chatId, change.field) === change.after ? "applied" : "changed";
+			return stores.chatStore.getChat(change.chatId) && sessionSettingOf(change.chatId, change.field) === change.after ? "applied" : "changed";
 		case "profile":
 			return learnerNoteOf() === change.after ? "applied" : "changed";
 	}
@@ -202,11 +202,39 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "The class was deleted" };
 	if (groupStatus(course, changes) !== "applied") return { ok: false, status: 409, error: changes.length > 1 ? "Some of these were undone or changed since: undo the rest one by one" : "This was already undone or changed since" };
+	// S4 review 4: every precondition is checked before anything is written, so a group is undone whole or not at all
+	for (const change of changes) {
+		const problem = revertProblem(change);
+		if (problem) return { ok: false, ...problem };
+	}
+	let done = 0;
 	for (const change of [...changes].reverse()) {
 		const out = revertChange(courseId, change);
-		if (!out.ok) return out;
+		if (!out.ok) {
+			if (done === 0) return out;
+			console.error(`[chat ${chatId}] Undo all stopped after ${done} of ${changes.length}:`, out.error);
+			return { ok: false, status: out.status, error: `Undid ${done} of ${changes.length} changes; the rest could not be undone (${out.error}). Their rows show which still hold.` };
+		}
+		done++;
 	}
 	return { ok: true, value: { status: "undone" } };
+}
+
+/** What would stop one change's Undo that its status does not show (the store it lives in is gone, or the change
+ *  carries no state to go back to). Null when nothing does. */
+function revertProblem(change: ClassChange): { status: number; error: string } | null {
+	switch (change.kind) {
+		case "session-setting":
+			return stores.chatStore.getChat(change.chatId) ? null : { status: 404, error: "That session was deleted" };
+		case "note":
+			return getLectureNote(change.courseId, change.noteId) ? null : { status: 404, error: "The lecture note was deleted" };
+		case "teaching-note":
+			return change.action === "added" || change.before ? null : { status: 422, error: "This change cannot be undone" };
+		case "assessment":
+			return change.before?.legacy || change.action === "added" || change.before ? null : { status: 422, error: "This change cannot be undone" };
+		default:
+			return null;
+	}
 }
 
 /** Take one change back (the caller checked it still holds). */
@@ -241,7 +269,7 @@ function revertChange(courseId: string, change: ClassChange): Result<null> {
 			if (!out.ok) return out;
 			// S4: the session it was said in goes back too, while it still holds what this wrote
 			const s = change.session;
-			if (s && (change.field === "pace" || change.field === "difficulty") && sessionSettingOf(s.chatId, change.field) === s.after) writeSessionSetting(s.chatId, change.field, s.before);
+			if (s && (change.field === "pace" || change.field === "difficulty" || change.field === "language") && sessionSettingOf(s.chatId, change.field) === s.after) writeSessionSetting(s.chatId, change.field, s.before);
 			return done;
 		}
 		case "session-setting": {
@@ -303,7 +331,9 @@ function revertChange(courseId: string, change: ClassChange): Result<null> {
 function feedbackPort(chatId: string): FeedbackPort | null {
 	return feedbackPortFor(chatId, (change) => {
 		const courseId = (change as { courseId: string }).courseId;
-		revertChange(courseId, change);
+		// S4 review 4: a step that cannot be taken back says why (the applier reports it, never "nothing was changed")
+		const out = revertChange(courseId, change);
+		return out.ok ? null : out.error;
 	});
 }
 
