@@ -2099,9 +2099,9 @@ export function Chat({
 						/>
 					)}
 					{/* WP11: stop and give feedback on how this class is taught (not the placement test, not Short question) */}
-					{course && !askSession && course.mode !== "placement" && (
+					{courseMode && courseMode !== "ask" && courseMode !== "placement" && (
 						<SessionFeedback
-							mode={course.mode}
+							mode={courseMode}
 							busy={busy}
 							blocked={pending ? "Answer or dismiss the open question first" : null}
 							onStop={abortInFlightTurn}

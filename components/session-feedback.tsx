@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { MessageSquareTextIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
@@ -147,10 +148,26 @@ export function SessionFeedback({
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const wrap = useRef<HTMLDivElement>(null);
+	const pop = useRef<HTMLDivElement>(null);
+	// The popover is a floating layer (SPEC §9): portalled to the body, so the transcript never paints over it, anchored
+	// 6 px under the button, right edges aligned, 8 px inside the window.
+	const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+	useLayoutEffect(() => {
+		if (!open) return;
+		const place = () => {
+			const r = wrap.current?.getBoundingClientRect();
+			if (r) setAt({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
+		};
+		place();
+		window.addEventListener("resize", place);
+		return () => window.removeEventListener("resize", place);
+	}, [open]);
 	useEffect(() => {
 		if (!open) return;
 		const onDown = (e: PointerEvent) => {
-			if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+			const t = e.target as Node;
+			if (wrap.current?.contains(t) || pop.current?.contains(t)) return;
+			setOpen(false);
 		};
 		window.addEventListener("pointerdown", onDown);
 		return () => window.removeEventListener("pointerdown", onDown);
@@ -176,8 +193,8 @@ export function SessionFeedback({
 					Feedback
 				</button>
 			</Hint>
-			{open && (
-				<div className="lh-popover absolute right-0 top-[calc(100%+6px)] z-40" data-testid="feedback-popover">
+			{open && typeof document !== "undefined" && createPortal(
+				<div ref={pop} className="lh-popover fixed z-50" style={at ? { top: at.top, right: at.right } : { visibility: "hidden" }} data-testid="feedback-popover">
 					<FeedbackForm
 						mode={mode}
 						busy={sending}
@@ -193,7 +210,8 @@ export function SessionFeedback({
 							else setError("It was not saved. Try again in a moment.");
 						}}
 					/>
-				</div>
+				</div>,
+				document.body,
 			)}
 		</div>
 	);

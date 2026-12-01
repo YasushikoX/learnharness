@@ -51,7 +51,8 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionFeedback>
 	return { host, root, calls };
 }
 
-const q = (host: Element, id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+// the popover is portalled to the body (a floating layer), so look in the whole document; one mount at a time
+const q = (_host: Element, id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 
 test("Feedback stops a running turn, then opens the popover; while it stops, Save waits", async () => {
 	let stops = 0;

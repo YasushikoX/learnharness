@@ -314,7 +314,8 @@ export function CourseMaterial({ courseId, material, onSaved }: { courseId: stri
 	const [error, setError] = useState<string | null>(null);
 	return (
 		<CourseSettingRow testid="course-material" label="Material" hint="What this class is mostly made of. Memorization: lessons chunk and give memory hooks, practice asks you to recall, and a forgotten fact is told and asked again." note={error && <span role="alert" className="text-destructive">{error}</span>}>
-			<span className="w-40 [&>span]:w-full">
+			{/* wider than Pace's: "Mostly memorization" must fit whole (the row is right-aligned, so the right edges still line up) */}
+			<span className="w-48 [&>span]:w-full">
 				<ThinSelect
 					testid="course-material-select"
 					ariaLabel="What this class is mostly made of"
