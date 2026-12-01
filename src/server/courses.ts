@@ -111,6 +111,7 @@ import { abortAssessmentFind, allSelfReports, learnerTimeZone, stampAfter, upcom
 import { assessmentCovers, assessmentScope, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { resolveConditions, resolveDepth, type Depth, type ExamConditions, type ResolvedConditions, type ResolvedDepth } from "../core/depth.ts";
 import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
+import { emit } from "../core/events.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
 import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
@@ -723,9 +724,11 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 	const found = stores.courseStore.getCourse(courseId);
 	if (!found) return null;
 	// class redesign phase 1: a class still holding a pending draft activates it on this open
-	const course = opts.readOnly ? found : ((healed) => (healed.draft ? (autoActivateDraft(courseId) ?? healed) : healed))(healOrphanDraft(found));
-	// after the activation, so a map activated on this open is read by "Read exams" too
+	const opened = opts.readOnly ? found : ((healed) => (healed.draft ? (autoActivateDraft(courseId) ?? healed) : healed))(healOrphanDraft(found));
+	// after the activation, so a map activated on this open is read by "Read exams" too; the record read after it, so a
+	// run it starts (which clears the last weightsError) shows as it is (CR1 S2 review, finding 8)
 	if (!opts.readOnly) maybeWeighCourse(courseId);
+	const course = opts.readOnly ? opened : (stores.courseStore.getCourse(courseId) ?? opened);
 	const ctx: ReadContext = { ...readContext(), ...(opts.timeZone ? { timeZone: opts.timeZone } : {}) };
 	const p = partitionOf(course, ctx);
 	const learnChats = learnChatsBySkill();
@@ -1043,12 +1046,12 @@ function weighInput(course: CourseRecord, materials: ReturnType<typeof listMater
 	const input: Omit<ExamWeigherInput, "materialsSection"> = {
 		title: course.title,
 		skills, assessments, language: courseLanguage(course), material: course.material,
-		legacyExamDate: knownAssessments.find((a) => a.legacy)?.date,
 	};
-	// The legacy exam date has no editable assessment entry. Its sessions use the class defaults.
+	// The legacy exam date is not read by the pass (no assessment entry: its sessions use the class-wide result), so it
+	// is not in the key: changing it starts no re-read (CR1 S2 review, finding 5).
 	// Exclude device paths, assessment revisions and learner/model overlays, which are outputs of this pass.
 	const key = createHash("sha256").update(JSON.stringify({
-		skills, assessments, language: input.language, material: input.material, legacyExamDate: input.legacyExamDate,
+		skills, assessments, language: input.language, material: input.material,
 		files: files.map(({ id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls }) => ({
 			id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls,
 		})),
@@ -1086,7 +1089,20 @@ function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInp
 	const updated = stores.courseStore.updateCourse(courseId, { weightsError: undefined })!;
 	void runWeigh(courseId, controller, snapshot)
 		.finally(() => weighRuns().delete(courseId))
-		.then((stale) => { if (stale) maybeWeighCourse(courseId); })
+		.then((stale) => {
+			if (stale) {
+				// an automatic run goes back through the gates; the learner's own "Read exams" is retried as asked, past the
+				// gates that hold automatic runs (a synced class whose originals live elsewhere: CR1 S2 review, finding 3)
+				if (snapshot) maybeWeighCourse(courseId);
+				else {
+					const fresh = stores.courseStore.getCourse(courseId);
+					if (fresh && fresh.skills.length > 0 && !courseWeighing(courseId) && listMaterials(courseId).length > 0) launchWeigh(fresh);
+				}
+			}
+			// a run that settles without a write (stale and not restarted, aborted) still tells the page it stopped, so it
+			// is not left on "Reading the exams…"
+			if (!courseWeighing(courseId)) emit("courses-changed", {});
+		})
 		.catch((error: unknown) => console.error(`[course ${courseId}] could not settle the exam read:`, error));
 	return updated;
 }
@@ -1146,19 +1162,25 @@ async function runWeigh(courseId: string, controller: AbortController, snapshot?
 		if (!fresh || controller.signal.aborted) return false;
 		if (inputChanged(fresh)) return true;
 
-		const updatedAt = new Date().toISOString();
+		// class-level stamps after the held ones, as an assessment's are (a clock behind a synced job entry: finding 6)
+		const updatedAt = stampAfter([sanitizeExamConditions(fresh.examConditions)?.updatedAt, ...Object.values(sanitizeSkillDepths(fresh.skillDepths)).map((d) => d.updatedAt)]
+			.reduce<string | undefined>((latest, at) => (at && (!latest || at > latest) ? at : latest), undefined));
 		const profiles = new Map(result.assessments.map((a) => [a.id, a]));
 		const assessments = Array.isArray(fresh.assessments) ? fresh.assessments.map((a) => {
 			if (!a || isTombstone(a)) return a;
 			const profile = profiles.get(a.id);
 			if (!profile) return a;
 			const stamp = stampAfter(a.updatedAt);
+			// overrides only inside the assessment's mapped scope; an unmapped one gets none (finding 2)
+			const inScope = a.allSkills ? fresh.skills : fresh.skills.filter((skill) => a.skillIds.includes(skill));
 			// an override map the run empties is written as an explicit clear ({}), so it syncs past an older build's copy
 			// that lacks the field (core/sync-merge.ts mergeAssessmentDepths)
-			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, fresh.skills, stamp) ?? (a.skillDepths && Object.keys(a.skillDepths).length > 0 ? {} : a.skillDepths);
-			const conditions = weighedConditions(a.conditions, profile.conditions, stamp);
-			if ((a.conditions?.source === "learner" || isDeepStrictEqual(conditions, a.conditions)) && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
-			return { ...a, skillDepths, conditions, updatedAt: stamp };
+			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, inScope, stamp) ?? (a.skillDepths && Object.keys(a.skillDepths).length > 0 ? {} : a.skillDepths);
+			// the learner's explicit clear (`conditions: null`) is theirs: no run brings conditions back over it (finding 4)
+			const conditions = a.conditions === null ? null : weighedConditions(a.conditions, profile.conditions, stamp);
+			if ((a.conditions === null || a.conditions?.source === "learner" || isDeepStrictEqual(conditions, a.conditions)) && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
+			const { skillDepths: _held, conditions: _heldConditions, ...rest } = a;
+			return { ...rest, ...(skillDepths !== undefined ? { skillDepths } : {}), ...(conditions !== undefined ? { conditions } : {}), updatedAt: stamp };
 		}) : undefined;
 		stores.courseStore.updateCourse(courseId, {
 			skillWeights: mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills),
