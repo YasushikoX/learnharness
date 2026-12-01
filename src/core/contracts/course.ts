@@ -10,6 +10,7 @@
  * stored. Pure types + tiny pure helpers.
  */
 
+import type { ExamConditions, SkillDepths } from "../depth.ts";
 import type { LessonLanguage } from "../language.ts";
 import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
@@ -267,6 +268,12 @@ export interface CourseRecord {
 	difficulty?: Difficulty;
 	/** WP11: skills the learner wants first ("focus") or not taught ("skip") (core/skill-focus.ts). Syncs as one value. */
 	skillFocus?: SkillFocus;
+	/** Class redesign phase 1 (core/depth.ts): how deep THIS class needs each skill (an overlay; never on the shared
+	 *  skill node). Synced per skill id, three-way; a learner entry beats a job's. Older builds ignore it. */
+	skillDepths?: SkillDepths;
+	/** Class redesign phase 1: the class-wide default exam conditions (aids, given formulas, time, format mix); one
+	 *  assessment's own `conditions` win for that assessment. Syncs as one value. */
+	examConditions?: ExamConditions;
 	/** Schema stamp — lazy v1, same rule as chat records. */
 	version?: number;
 }

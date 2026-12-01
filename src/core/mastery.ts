@@ -50,6 +50,7 @@ import { PRACTICE_CONCLUDE_TOOL, PRACTICE_PROBLEM_TOOL, type LhMarkerMessage, ty
 import { PLACEMENT_KNOWN_CONFIDENCE, sessionFinishOf } from "./course-session.ts";
 import { FSRS6Algorithm, FSRS6_DEFAULT_WEIGHTS, FSRS6_MODEL_BOUNDS } from "ts-fsrs/models/fsrs-6";
 import { prerequisiteClosure, topoOrder } from "./skills.ts";
+import type { Depth } from "./depth.ts";
 
 /** FSRS's target: a skill needs review once recall falls below this. */
 export const DESIRED_RETENTION = 0.9;
@@ -93,6 +94,9 @@ export interface SkillEvent {
 	grade?: Grade;
 	/** A legacy placement-check PROBLEM (the outcome is a ProblemOutcome). */
 	placement: boolean;
+	/** Class redesign phase 1 (core/depth.ts): the depth the item was asked at. Evidence never certifies a depth
+	 *  above its own. Absent on older evidence: read it with legacyEventDepth. */
+	depth?: Depth;
 }
 
 /** A learned skill's FSRS memory state. A skill without evidence has none. */

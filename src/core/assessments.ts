@@ -28,6 +28,7 @@
  * in keeps them. Their effect on understanding is one rule in core/mastery.ts (applySelfReports).
  */
 
+import type { ExamConditions, SkillDepths } from "./depth.ts";
 import { daysUntil, examDateLabel, parseExamDate } from "./exam-plan.ts";
 import type { ProposedLecture } from "./lectures.ts";
 
@@ -58,6 +59,11 @@ export interface Assessment {
 	cite?: string;
 	/** The old `examDate`, read as an item (never stored in the list). */
 	legacy?: true;
+	/** Class redesign phase 1 (core/depth.ts): sparse per-skill depth overrides for THIS assessment ("recall on the
+	 *  quiz, derive on the final"). */
+	skillDepths?: SkillDepths;
+	/** Class redesign phase 1: how this assessment is sat (aids, given formulas, minutes, show work, format mix). */
+	conditions?: ExamConditions;
 }
 
 /** A deleted item: kept in the list so the deletion survives a sync. */
