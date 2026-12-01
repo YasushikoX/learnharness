@@ -87,6 +87,16 @@ export interface PracticeGate {
 	sketch?: SketchGate | null;
 	/** The Hint-button hints already recorded on the active problem (core/hints.ts): conclude may not contradict their sizes. */
 	hints?: { size: HintSize }[];
+	/** WP11: the learner pressed "I don't know" beside Hint on the active problem: it cannot be concluded as a solve. */
+	surrendered?: boolean;
+}
+
+/** WP11: did the learner press "I don't know" beside Hint on this problem (a thinking marker carrying `surrender`)? */
+export function surrenderedOn(messages: readonly unknown[], problemCallId: string): boolean {
+	return messages.some((m) => {
+		const marker = m as { role?: string; customType?: string; details?: { problemCallId?: unknown; surrender?: unknown } } | null;
+		return marker?.role === "custom" && marker.customType === "practice-thinking" && marker.details?.problemCallId === problemCallId && marker.details.surrender === true;
+	});
 }
 
 /** Seed the turn's gate from the record (result-aware activeProblemOf —
@@ -103,6 +113,7 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 		skills: Array.isArray(tagged) ? [...new Set(tagged.filter((s): s is string => typeof s === "string").map((s) => resolveSkillId(s, list) ?? s))] : [],
 		sketch: record ? sketchGateOf(record.messages as unknown as AgentMessage[], active?.toolCallId ?? null) : null,
 		hints: record && active ? practiceHintsOf(record.messages, active.toolCallId) : [],
+		surrendered: record && active ? surrenderedOn(record.messages, active.toolCallId) : false,
 	};
 }
 
@@ -330,6 +341,10 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 			// THE HINT RULE (owner, 2026-11-17): a nudge or carry from the Hint button makes a solve a hinted solve; slips alone do not.
 			const hintProblems = hintOutcomeProblems(input.outcome, input.rung, gate.hints ?? []);
 			if (hintProblems.length > 0) return invalidInputResult("conclude", hintProblems);
+			// WP11: "I don't know" beside Hint is an honest surrender: never recorded as a solve
+			if (gate.surrendered && (input.outcome === "solved" || input.outcome === "solvedWithHints")) {
+				return invalidInputResult("conclude", ["the learner pressed I don't know on this problem: you taught it, so conclude it as surrendered (or taught), not as a solve; re-ask it later in the session"]);
+			}
 			gate.problemActive = false;
 			return concludeResult();
 		},
