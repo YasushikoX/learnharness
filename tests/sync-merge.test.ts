@@ -430,3 +430,34 @@ describe("mergeFile: materials", () => {
 		assert.deepEqual((JSON.parse(r2.content ?? "[]") as { id: string }[]).map((m) => m.id), ["m1", "m2"]);
 	});
 });
+
+describe("WP11 re-check N1: held Feedback survives an unrelated settings change on the other device", () => {
+	const held = { id: "fb_1", role: "lhMarker", kind: "class-feedback", text: "slower please" };
+	const path = "chats/chat_1.json";
+	it("keeps the held marker when the other side changed the pace", () => {
+		const base = chat({ settings: { pace: "thorough" } });
+		const local = chat({ settings: { pace: "thorough", heldFeedback: [held] }, updatedAt: "2026-01-01T00:00:00Z" });
+		const remote = chat({ settings: { pace: "efficient" }, updatedAt: "2026-01-02T00:00:00Z" });
+		const out = parse(mergeFile({ path, base: j(base), local: j(local), remote: j(remote), prefer: "remote" }).content);
+		const settings = out.settings as Record<string, unknown>;
+		assert.equal(settings.pace, "efficient");
+		assert.deepEqual(settings.heldFeedback, [held]);
+	});
+	it("a marker the base held and one side released stays released", () => {
+		const base = chat({ settings: { pace: "thorough", heldFeedback: [held] } });
+		const local = chat({ settings: { pace: "thorough" } });
+		const remote = chat({ settings: { pace: "efficient", heldFeedback: [held] }, updatedAt: "2026-01-02T00:00:00Z" });
+		const out = parse(mergeFile({ path, base: j(base), local: j(local), remote: j(remote), prefer: "remote" }).content);
+		const settings = out.settings as Record<string, unknown>;
+		assert.equal(settings.pace, "efficient");
+		assert.equal(settings.heldFeedback, undefined);
+	});
+	it("without a base, markers from both sides are kept", () => {
+		const other = { ...held, id: "fb_2" };
+		const local = chat({ settings: { heldFeedback: [held] } });
+		const remote = chat({ settings: { heldFeedback: [other] } });
+		const out = parse(mergeFile({ path, base: null, local: j(local), remote: j(remote), prefer: "local" }).content);
+		const ids = ((out.settings as Record<string, unknown>).heldFeedback as Array<{ id: string }>).map((m) => m.id).sort();
+		assert.deepEqual(ids, ["fb_1", "fb_2"]);
+	});
+});

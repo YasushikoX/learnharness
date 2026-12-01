@@ -121,6 +121,28 @@ function threeWay(b: unknown, l: unknown, r: unknown, winner: Side, hasBase: boo
 	return { value: winner === "local" ? l : r, conflict: true };
 }
 
+/** WP11 re-check N1: a chat's settings merge as one value, EXCEPT `heldFeedback` (Feedback held over an open question),
+ *  which merges by marker id so an unrelated settings change on the other device never drops it. A marker the base held
+ *  and either side no longer has was released (delivered into the transcript): it stays gone. */
+function mergeChatSettings(b: unknown, l: unknown, r: unknown, winner: Side, hasBase: boolean): { value: unknown; conflict: boolean } {
+	const held = (v: unknown): Obj[] => (isObj(v) ? arr(v.heldFeedback).filter(isObj) : []);
+	const rest = (v: unknown): unknown => {
+		if (!isObj(v)) return v;
+		const { heldFeedback: _h, ...others } = v;
+		return others;
+	};
+	const m = threeWay(rest(b), rest(l), rest(r), winner, hasBase);
+	const base = new Set(held(b).map(idOf));
+	const inL = new Set(held(l).map(idOf));
+	const inR = new Set(held(r).map(idOf));
+	const kept = unionBy(held(l), held(r), idOf).filter((x) => {
+		const id = idOf(x);
+		return !(hasBase && base.has(id) && (!inL.has(id) || !inR.has(id)));
+	});
+	if (kept.length === 0) return m;
+	return { value: { ...(isObj(m.value) ? m.value : {}), heldFeedback: kept }, conflict: m.conflict };
+}
+
 /** Three-way over a plain object, key by key, descending `depth` more levels into nested objects. */
 function mergeObject3(b: Obj | null, l: Obj, r: Obj, winner: Side, depth: number): { value: Obj; conflict: boolean } {
 	const out: Obj = {};
@@ -275,7 +297,7 @@ function mergeChat(i: MergeInput & { local: string; remote: string }): MergeResu
 			}
 		}
 		for (const key of ["title", "settings", "tree"]) {
-			const m = threeWay(b?.[key], l[key], r[key], newer, b !== null);
+			const m = key === "settings" ? mergeChatSettings(b?.settings, l.settings, r.settings, newer, b !== null) : threeWay(b?.[key], l[key], r[key], newer, b !== null);
 			if (m.value === undefined) delete out[key];
 			else out[key] = m.value;
 			if (m.conflict) {
