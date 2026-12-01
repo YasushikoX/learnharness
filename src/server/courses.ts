@@ -108,7 +108,8 @@ import { abortAssessmentFind, allSelfReports, upcomingView } from "./assessments
 import { assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, targetDateFor, upsertEntry, type AssessmentEntry } from "../core/assessments.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
-import { abortLectureLinking, classLectures, lectureLinking, maybeLinkLectures } from "./lectures.ts";
+import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
+import { skillSourcesOf } from "../core/depth-prompts.ts";
 import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { classNotesBirth } from "./class-notes.ts";
@@ -1513,10 +1514,13 @@ export function courseForTurn(
 	const refuseFinish = link.mode === "learn" && vocabSkill !== undefined && refuseFinishSetting();
 	const vocabulary = course && vocabSkill ? sessionVocabulary(course, chatId, { id: vocabSkill.id, name: vocabSkill.name }, link.mode, link.vocabulary, { refuseFinish }) : undefined;
 	const coverageParts = vocabulary ? { ...(vocabulary.lesson ? { vocabulary: vocabulary.lesson } : {}), conceptIds: vocabulary.known } : {};
+	// class redesign phase 1: where the class's files teach each skill (the section has the session read them first)
+	const sources = course && link.mode !== "placement" ? skillSourcesOf(course, lectureFiles(course.id), link.skillIds) : undefined;
+	const grounded = sources ? skills.map((s) => (sources.has(s.id) ? { ...s, sources: sources.get(s.id)! } : s)) : skills;
 	const section = coursePromptSection(
 		link.mode,
 		course?.title ?? "(deleted course)",
-		skills,
+		grounded,
 		link.retest === true,
 		missed.map((m) => ({
 			statement: m.statement,
@@ -1530,6 +1534,8 @@ export function courseForTurn(
 			date: new Date(s.at).toISOString().slice(0, 10),
 		})),
 		vocabulary?.section,
+		// the class-wide exam conditions (S1 replaces them with the target assessment's when the session is for one)
+		course?.examConditions ? { conditions: course.examConditions } : {},
 	);
 	// The exam date becomes the teacher's exam line ("12 Dec 2026, 30 days left"), read fresh every turn so a changed
 	// date, and each passing day, reach the sessions already running. The course's stored time note is no longer read.
