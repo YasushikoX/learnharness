@@ -312,6 +312,11 @@ function Row({ a, now, next, names, onEdit }: { a: Assessment; now: number; next
 				const sub = [kindSubtitle(a), a.topics || null, a.allSkills ? "every skill" : a.skillIds.length > 0 ? a.skillIds.map((id) => names.get(id) ?? id).join(", ") : null].filter(Boolean);
 				return sub.length > 0 ? <span className="block text-meta text-muted-foreground">{sub.join(" · ")}</span> : null;
 			})()}
+			{a.conditions && conditionsRowText(a.conditions) && (
+				<span className="block text-meta text-muted-foreground" data-testid={`upcoming-conditions-${a.id}`}>
+					{conditionsRowText(a.conditions)}
+				</span>
+			)}
 		</button>
 	);
 }
