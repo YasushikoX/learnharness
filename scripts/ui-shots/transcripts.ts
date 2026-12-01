@@ -153,10 +153,28 @@ function practice(start: number) {
 	const conclude = call("call_conclude", "conclude", { outcome: "solved", comment: "Correct on both counts." });
 	log.assistant("Right. Your ATP count leaves out the two ATP that were spent at the start.", conclude);
 	log.result(conclude, "Problem concluded.", { grades: [{ skill: "sk_glycolysis", grade: "good" }] });
-	// WP11: the learner stops the session to say how the class should be taught; saved to the class's notes
-	const feedbackText = "When I say I don't know, just tell me the answer and ask it again later.";
-	log.add(newTeachingFeedbackMarker(teachingFeedbackText({ text: feedbackText, scope: "class" }), { text: feedbackText, scope: "class", courseId: ids.biology, change: { kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: feedbackNote, id: feedbackNote.id, stamp: feedbackNote.updatedAt } }));
-	log.assistant("Got it: when you don't know, I'll tell you plainly and come back to it later in the session.");
+	// WP11: the learner stops the session to say how the class should be taught. Class redesign phase 1 (S4): the tutor
+	// applies it in the turn it answers in: a smaller problem size (this session too), the proton gradient at apply (below
+	// what the exams ask, said), and a teaching note for what fits no setting; one card, Undo all
+	const feedbackText = "Shorter problems. When I say I don't know, just tell me the answer and ask it again later. And I only need to apply the proton gradient, not derive it.";
+	log.add(newTeachingFeedbackMarker(teachingFeedbackText({ text: feedbackText, scope: "class" }), { text: feedbackText, scope: "class", courseId: ids.biology }));
+	const applied = call("call_feedback", "feedback_apply", {
+		scope: "class",
+		changes: [
+			{ kind: "setting", field: "difficulty", value: "short" },
+			{ kind: "depth", skills: ["sk_gradient"], depth: "apply", reason: "only need to apply it" },
+			{ kind: "note", text: feedbackNote.text },
+		],
+	});
+	log.assistant(applied);
+	log.result(applied, "Applied 3 changes.", {
+		changes: [
+			{ kind: "setting", courseId: ids.biology, field: "difficulty", before: null, after: "short", session: { chatId: ids.practice, before: null, after: "short" } },
+			{ kind: "depth", courseId: ids.biology, before: { sk_gradient: gradientExamDepth }, after: { sk_gradient: gradientDepth }, names: { sk_gradient: "Proton gradients and ATP synthase" }, lowered: [{ skillId: "sk_gradient", exams: "derive", reason: gradientExamDepth.reason }] },
+			{ kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: feedbackNote, id: feedbackNote.id, stamp: feedbackNote.updatedAt },
+		],
+	});
+	log.assistant("Got it: shorter problems, the proton gradient at apply (the 2024 exam asks to derive it, so I lowered it only because you said so; tell me if you want it back), and when you don't know, I'll tell you plainly and ask again later.");
 	// WP11: a recall item the learner does not know: revealed with a hook, concluded honestly, re-asked later
 	const recall = call("call_problem_recall", "problem", {
 		mode: "recall", skills: ["sk_ferment"],
@@ -265,6 +283,9 @@ export let quiz3: { id: string; kind: "quiz"; title: string; date: string; topic
 /** Class redesign phase 1 (S5): the depth Short question set for light reactions, and the quiz's conditions (as the Ask
  *  conversation set them), stamped for the screenshot day by stampClassFacts so their cards hold. */
 export let lightDepth = { depth: "recognize" as const, source: "learner" as const, reason: "only need to recognize it for Quiz 3", updatedAt: "" };
+/** S4: the proton gradient's depth as the exams set it, and as the practice session's Feedback lowered it. */
+export let gradientExamDepth = { depth: "derive" as const, source: "exams" as const, reason: "Exam 2024 task 4 asks to derive how the gradient drives ATP synthase", updatedAt: "" };
+export let gradientDepth = { depth: "apply" as const, source: "learner" as const, reason: "only need to apply it", updatedAt: "" };
 export let quiz3Conditions = { aids: ["formula sheet"], minutes: 30, format: { open: 0.9, mc: 0.1 }, source: "learner" as const, updatedAt: "" };
 export let calvinReport = { id: "sr_ui_calvin", chatId: ids.ask, at: "", skillIds: ["sk_calvin"], stance: "dont_know" as const, note: "I still don't get the Calvin cycle", updatedAt: "" };
 
@@ -278,6 +299,8 @@ export function stampClassFacts(day: number) {
 	calvinReport = { ...calvinReport, at, updatedAt: at };
 	const atDepth = new Date(day - 3 * 3_600_000 + 11 * 90_000).toISOString();
 	lightDepth = { ...lightDepth, updatedAt: atDepth };
+	gradientExamDepth = { ...gradientExamDepth, updatedAt: new Date(day - 5 * 86_400_000).toISOString() };
+	gradientDepth = { ...gradientDepth, updatedAt: new Date(day - 2 * 3_600_000).toISOString() };
 	quiz3Conditions = { ...quiz3Conditions, updatedAt: atDepth };
 	quiz3 = { ...quiz3, conditions: quiz3Conditions } as typeof quiz3;
 	// WP9: Lecture 5 was set for day + 6; the chat moved it to "Thursday" (the first Thursday after the screenshot day)
@@ -286,7 +309,7 @@ export function stampClassFacts(day: number) {
 	lecture5Before = { ...lecture5Before, date: dayIso(6), updatedAt: new Date(day - 10 * 86_400_000).toISOString() };
 	lecture5 = { ...lecture5Before, date: dayIso(thursday), skillsBy: "model", updatedAt: at2 };
 	classPosition = { ...classPosition, updatedAt: at2 };
-	return { quiz3, calvinReport, dayIso, classPosition, lightDepth };
+	return { quiz3, calvinReport, dayIso, classPosition, lightDepth, gradientDepth };
 }
 
 const history = [

@@ -26,7 +26,7 @@ export type ClassChangeData =
 	| { kind: "lecture"; courseId: string; action: "added" | "updated" | "removed"; before: Lecture | null; after: Lecture | null; fromFiles?: true; skillNames: string[] }
 	| { kind: "position"; courseId: string; before: ClassPosition | null; after: ClassPosition | null; label: string | null; beforeLabel: string | null }
 	| { kind: "weights"; courseId: string; before: Record<string, { w: number } | null>; after: Record<string, { w: number } | null>; names: Record<string, string> }
-	| { kind: "setting"; courseId: string; field: "title" | "language" | "pace" | "folder" | "material" | "difficulty"; before: string | null; after: string | null }
+	| { kind: "setting"; courseId: string; field: "title" | "language" | "pace" | "folder" | "material" | "difficulty"; before: string | null; after: string | null; session?: { chatId: string; before: string | null; after: string | null } }
 	// WP9 review 1, finding 13
 	| { kind: "self-report-retract"; courseId: string; before: Array<{ stance: "know" | "shaky" | "dont_know"; skillIds: string[] }>; skillNames: string[] }
 	| { kind: "note"; courseId: string; noteId: string; before: { title: string; date: string }; after: { title: string; date: string } }
@@ -36,8 +36,12 @@ export type ClassChangeData =
 	// WP11 review 1, finding 11: a skill-map re-draft with the learner's words (Undo cancels it or restores the earlier proposal)
 	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: { createdAt: string } | null }
 	// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
-	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, DepthEntry | null>; after: Record<string, DepthEntry | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true }
-	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, DepthEntry | null>; after: Record<string, DepthEntry | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true; lowered?: Array<{ skillId: string; exams: Depth; reason?: string }> }
+	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null }
+	// class redesign phase 1 (S4, feedback changes anything): this session's own pace or problem size, and a line of the
+	// learner's general profile
+	| { kind: "session-setting"; courseId: string; chatId: string; field: "pace" | "difficulty"; before: string | null; after: string | null }
+	| { kind: "profile"; courseId: string; line: string; before: string | null; after: string | null };
 
 type DepthEntry = { depth: Depth; source: "estimated" | "exams" | "learner"; reason?: string };
 
@@ -86,7 +90,14 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 		};
 	}
 	if (change.kind === "setting") {
-		return { eyebrow: FIELD_LABELS[change.field], title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`] };
+		return { eyebrow: FIELD_LABELS[change.field], title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`, ...(change.session ? ["This session follows it now too"] : [])] };
+	}
+	if (change.kind === "session-setting") {
+		const label = change.field === "pace" ? "Pace" : "Problem size";
+		return { eyebrow: `${label} · This session only`, title: settingValue(change.field, change.after), lines: [`Was: ${settingValue(change.field, change.before)}`, "The class keeps its own"] };
+	}
+	if (change.kind === "profile") {
+		return { eyebrow: "How I learn best · Every class", title: change.line, lines: ["Added to your profile in Settings → Learner; each class's own settings and notes still come first"] };
 	}
 	if (change.kind === "self-report-retract") {
 		const was = [...new Set(change.before.map((r) => STANCE_LABELS[r.stance]))];
@@ -130,6 +141,8 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 					return `${change.names[id] ?? id}: ${word(e)}${was && (!e || e.depth !== change.before[id]!.depth) ? ` (was ${was})` : ""}`;
 				}),
 				...scopeLine,
+				// S4, owner rule: lowered below what the exams ask, said plainly
+				...(change.lowered ?? []).map((l) => `The exams ask for ${DEPTH_LABELS[l.exams]} on ${change.names[l.skillId] ?? l.skillId}${l.reason ? ` (${l.reason})` : ""}`),
 			],
 		};
 	}
@@ -190,6 +203,66 @@ export function ClassChangeView({ change, status, busy = false, error, onUndo }:
 	);
 }
 
+/** S4: what one feedback changed, as ONE card: "Applied 3 changes", each change a row with its own Undo, and "Undo all"
+ *  while every change still holds (the server reads them from the record: keys `<toolCallId>` and `<toolCallId>.<n>`). */
+export function FeedbackChangesView({ changes, status, rowStatus, busy = false, error, onUndoAll, onUndoRow }: {
+	changes: readonly ClassChangeData[];
+	/** The whole group: applied = "Undo all" offered. */
+	status: "applied" | "changed" | "undone" | null;
+	rowStatus: ReadonlyArray<"applied" | "changed" | "undone" | null>;
+	busy?: boolean;
+	error?: string | null;
+	onUndoAll: () => void;
+	onUndoRow: (i: number) => void;
+}) {
+	const n = changes.length;
+	return (
+		<div data-testid="feedback-changes" data-status={status ?? "unknown"} className="my-3 rounded-xl border bg-card px-4 py-3">
+			<div className="flex items-center justify-between gap-3">
+				<div className="lh-eyebrow text-muted-foreground">{status === "undone" ? `Undid ${n} changes` : `Applied ${n} changes`}</div>
+				{status === "applied" && (
+					<button type="button" className={BTN} disabled={busy} data-testid="feedback-changes-undo-all" onClick={onUndoAll}>
+						Undo all
+					</button>
+				)}
+			</div>
+			<ul className="mt-2 divide-y divide-border">
+				{changes.map((change, i) => {
+					const { eyebrow, title, lines } = classChangeLines(change);
+					const row = status === "undone" ? "undone" : rowStatus[i] ?? null;
+					return (
+						<li key={i} className="flex items-start justify-between gap-3 py-2" data-testid="feedback-change-row" data-status={row ?? "unknown"}>
+							<div className={cn("min-w-0", (row === "undone" || row === "changed") && "opacity-60")}>
+								<div className="text-meta text-muted-foreground">{eyebrow}</div>
+								<div className={cn("text-chrome font-semibold", row === "undone" && "line-through decoration-muted-foreground")}>{title}</div>
+								{lines.map((l, j) => (
+									<div key={j} className="text-meta text-muted-foreground">
+										{l}
+									</div>
+								))}
+								{(row === "undone" || row === "changed") && <div className="text-meta text-foreground">{row === "undone" ? "Undone." : "Undone or changed since."}</div>}
+							</div>
+							{row === "applied" && (
+								<button type="button" className={cn(BTN, "shrink-0")} disabled={busy} data-testid="feedback-change-undo" onClick={() => onUndoRow(i)}>
+									Undo
+								</button>
+							)}
+						</li>
+					);
+				})}
+			</ul>
+			{error && <p className="mt-1 text-meta text-error">{error}</p>}
+		</div>
+	);
+}
+
+/** S4: a feedback_apply result in the transcript: one change is the usual card; several are one grouped card. */
+export function FeedbackChangesCard({ chatId, toolCallId, changes }: { chatId: string; toolCallId: string; changes: readonly ClassChangeData[] }) {
+	const group = useClassChanges(chatId, [toolCallId, ...changes.map((_, i) => `${toolCallId}.${i}`)]);
+	if (changes.length === 1) return <ClassChangeView change={changes[0]!} status={group.status[0] ?? null} busy={group.busy} error={group.error} onUndo={() => void group.undo(0)} />;
+	return <FeedbackChangesView changes={changes} status={group.status[0] ?? null} rowStatus={group.status.slice(1)} busy={group.busy} error={group.error} onUndoAll={() => void group.undo(0)} onUndoRow={(i) => void group.undo(i + 1)} />;
+}
+
 export function ClassChangeCard({ chatId, toolCallId, change }: { chatId: string; toolCallId: string; change: ClassChangeData }) {
 	const { status, busy, error, undo } = useClassChange(chatId, toolCallId);
 	return <ClassChangeView change={change} status={status} busy={busy} error={error} onUndo={() => void undo()} />;
@@ -197,17 +270,28 @@ export function ClassChangeCard({ chatId, toolCallId, change }: { chatId: string
 
 /** A change card's status and Undo, by its key (a tool call id, or a Feedback marker's id: WP11). */
 export function useClassChange(chatId: string, toolCallId: string) {
-	const [status, setStatus] = useState<"applied" | "changed" | "undone" | null>(null);
+	const one = useClassChanges(chatId, [toolCallId]);
+	return { status: one.status[0] ?? null, busy: one.busy, error: one.error, undo: () => one.undo(0) };
+}
+
+type CardStatus = "applied" | "changed" | "undone" | null;
+
+/** Several cards' (or one grouped card's rows') status and Undo, by key, from one status request. After an Undo every
+ *  key is read again (undoing all of a group changes its rows; undoing a row ends the group's "Undo all"). */
+export function useClassChanges(chatId: string, keys: readonly string[]) {
+	const keyList = keys.join("\n");
+	const [status, setStatus] = useState<CardStatus[]>(() => keys.map(() => null));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const load = useCallback(() => {
 		fetch(`/api/chats/${encodeURIComponent(chatId)}/class-changes`, { cache: "no-store" })
 			.then((r) => (r.ok ? (r.json() as Promise<Record<string, "applied" | "changed">>) : null))
 			.then((all) => {
-				if (all && all[toolCallId]) setStatus((s) => (s === "undone" ? s : all[toolCallId]!));
+				if (!all) return;
+				setStatus((prev) => keyList.split("\n").map((k, i) => (prev[i] === "undone" ? "undone" : (all[k] ?? prev[i] ?? null))));
 			})
 			.catch(() => {});
-	}, [chatId, toolCallId]);
+	}, [chatId, keyList]);
 	useEffect(() => load(), [load]);
 	const hub = useNotifyHub();
 	useEffect(() => {
@@ -215,13 +299,17 @@ export function useClassChange(chatId: string, toolCallId: string) {
 		const offs = [hub.subscribe("turn-settled", () => load()), hub.subscribe("courses-changed", () => load())];
 		return () => offs.forEach((off) => off());
 	}, [hub, load]);
-	const undo = async () => {
+	const undo = async (i: number) => {
+		const key = keyList.split("\n")[i];
+		if (key === undefined) return;
 		setBusy(true);
 		setError(null);
 		try {
-			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/class-changes/${encodeURIComponent(toolCallId)}`, { method: "POST" });
-			if (res.ok) setStatus("undone");
-			else {
+			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/class-changes/${encodeURIComponent(key)}`, { method: "POST" });
+			if (res.ok) {
+				setStatus((prev) => prev.map((s, j) => (j === i ? "undone" : s)));
+				load();
+			} else {
 				setError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Could not undo");
 				load();
 			}

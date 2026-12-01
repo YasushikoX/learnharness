@@ -66,6 +66,8 @@ import { daysUntil } from "../../core/exam-plan.ts";
 import { DEPTHS, DEPTH_LABELS, type Depth, type ExamConditions, type SkillDepth } from "../../core/depth.ts";
 import { conditionsSummary, hasConditionsEdit, parseConditionsEdit, type ConditionsEdit } from "../../core/depth-edit.ts";
 import { MINUTES_MAX } from "../../core/depth-data.ts";
+import { FEEDBACK_APPLY_TOOL, FEEDBACK_CHANGE_KINDS, FEEDBACK_CHANGES_MAX, FEEDBACK_SETTING_FIELDS, type FeedbackScope, type SessionSettingField } from "../../core/feedback-changes.ts";
+import { PACES } from "../../core/pace.ts";
 
 /** "Friday 27 Nov" for the question the agent asks. */
 function spokenDate(date: string): string {
@@ -161,7 +163,9 @@ export type ClassChange =
 			afterRev?: ClassPosition | ClearedPosition;
 	  }
 	| { kind: "weights"; courseId: string; before: Record<string, WeightEntry>; after: Record<string, WeightEntry>; names: Record<string, string> }
-	| { kind: "setting"; courseId: string; field: ClassField; before: string | null; after: string | null }
+	/** `session` (S4): feedback given inside a session that changed the class's pace or difficulty changed that session's
+	 *  own setting too (Undo puts it back while the session still holds it). */
+	| { kind: "setting"; courseId: string; field: ClassField; before: string | null; after: string | null; session?: { chatId: string; before: string | null; after: string | null } }
 	| { kind: "self-report-retract"; courseId: string; before: SelfReport[]; after: Array<SelfReport | Tombstone>; skillNames: string[] }
 	| { kind: "note"; courseId: string; noteId: string; before: NoteFields; after: NoteFields }
 	// WP11
@@ -172,8 +176,27 @@ export type ClassChange =
 	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: CourseDraft | null }
 	// Class redesign phase 1 (S5): the learner's depth for some skills (of the class, or of one assessment), and the
 	// conditions an assessment (or the whole class) is sat under
-	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, SkillDepth | null>; after: Record<string, SkillDepth | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true }
-	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
+	/** `lowered` (S4): skills this lowered below what the class's exams say (owner rule: applied, but said) */
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, SkillDepth | null>; after: Record<string, SkillDepth | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true; lowered?: Array<{ skillId: string; exams: Depth; reason?: string }> }
+	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null }
+	// Class redesign phase 1 (S4, feedback changes anything): one session's own pace or problem size ("only this session"),
+	// and a line added to the GLOBAL learner profile ("How I learn best"; only when the learner says it holds everywhere)
+	| { kind: "session-setting"; courseId: string; chatId: string; field: SessionSettingField; before: string | null; after: string | null }
+	| { kind: "profile"; courseId: string; line: string; before: string | null; after: string | null };
+
+/** S4: what one `feedback_apply` call wrote (every change a card row with Undo; "Undo all" while every one holds), and
+ *  what it left unstored ("only this session" for something only the class holds). */
+export interface FeedbackOutcome {
+	changes: ClassChange[];
+	notStored: string[];
+}
+
+/** S4: the port `feedback_apply` writes through (server/feedback-apply.ts), bound to one class chat. */
+export interface FeedbackPort {
+	/** A class session (learn, practice, review, check): it has its own pace and problem size, and a scope choice. */
+	inSession: boolean;
+	apply(input: { scope: FeedbackScope; changes: unknown[] }): { ok: true; value: FeedbackOutcome } | { ok: false; error: string };
+}
 
 /** What a save may carry (fields present = fields changed). */
 export interface ClassFactsSaveInput {
@@ -238,11 +261,8 @@ export interface ClassFactsPort {
 	// Class redesign phase 1 (S5): `depth: null` takes the learner's entry off; `edit: null` removes the conditions
 	setDepths?(input: { skillIds: string[]; depth: Depth | null; assessmentId?: string; reason?: string }): Out;
 	setConditions?(input: { assessmentId?: string; edit: ConditionsEdit | null }): Out;
-}
-
-/** WP11: the port a teaching session's `class_note_save` writes through (bound to the session and its mode). */
-export interface SessionNotePort {
-	save(input: { text: string; onlyThisMode: boolean }): Out;
+	// S4: the learner's feedback, mapped to every change it implies, in one call (and the global profile)
+	feedback?: FeedbackPort;
 }
 
 function text(t: string, details?: unknown): AgentToolResult<unknown> {
@@ -284,7 +304,11 @@ function changeLine(change: ClassChange): string {
 				.map(([id, e]) => `${change.names[id] ?? id} ${e ? e.w : "default"}`)
 				.join(", ")}. ${CARD}`;
 		case "setting":
-			return `Changed the class's ${change.field}: ${change.before ?? "(none)"} → ${change.after ?? "(none)"}. ${CARD}`;
+			return `Changed the class's ${change.field}: ${change.before ?? "(none)"} → ${change.after ?? "(none)"}${change.session ? " (this session's too)" : ""}. ${CARD}`;
+		case "session-setting":
+			return `Changed this session's ${change.field}: ${change.before ?? "(default)"} → ${change.after ?? "(default)"} (the class keeps its own). ${CARD}`;
+		case "profile":
+			return `Added to the learner's general profile ("How I learn best", for every class): "${change.line}". ${CARD}`;
 		case "self-report-retract":
 			return `Taken back what the learner had said about ${change.skillNames.join(", ")} (${change.before.length} report${change.before.length === 1 ? "" : "s"}). ${CARD}`;
 		case "note":
@@ -301,9 +325,13 @@ function changeLine(change: ClassChange): string {
 			const added = change.addedToScope?.length
 				? ` Added ${change.addedToScope.map((id) => change.names[id] ?? id).join(", ")} to ${change.assessmentTitle ?? "the assessment"}'s skills${change.scopeWasUnmapped ? " (it listed none before: tell the learner to add its other skills on the class page)" : ""}: tell the learner so.`
 				: "";
+			// S4, owner rule: lowering below what the exams say is applied, but the learner must hear it
+			const lowered = (change.lowered ?? []).map(
+				(l) => ` The class's exams ask for ${DEPTH_LABELS[l.exams].toLowerCase()} on ${change.names[l.skillId] ?? l.skillId}${l.reason ? ` (${l.reason})` : ""}: lowered anyway. Tell the learner that in your reply, and that they can say so to put it back.`,
+			);
 			return `Set the depth${where}: ${Object.entries(change.after)
 				.map(([id, e]) => `${change.names[id] ?? id} ${word(e)}`)
-				.join(", ")}.${added} ${CARD}`;
+				.join(", ")}.${added}${lowered.join("")} ${CARD}`;
 		}
 		case "conditions": {
 			const where = change.assessmentTitle ?? "the class's exams";
@@ -441,10 +469,81 @@ const conditionsInput = Type.Object({
 
 const redraftInput = Type.Object({ instruction: Type.String({ description: "What the learner wants taught or changed in the map, in their words" }) });
 
-const sessionNoteInput = Type.Object({
-	text: Type.String({ maxLength: NOTE_TEXT_MAX, description: "The learner's feedback on how this class is taught, in their words, short" }),
-	onlyThisKindOfSession: Type.Optional(Type.Boolean({ description: "true only when they said it is about this kind of session (only lessons, only practice)" })),
+// ─── S4: feedback changes anything ───────────────────────────────────────────
+
+const feedbackChange = Type.Object({
+	kind: Type.String({
+		enum: [...FEEDBACK_CHANGE_KINDS],
+		description:
+			"setting: pace, difficulty, material or language · depth: how deep some skills are needed · focus: skills first / skipped / normal · conditions: how an assessment is sat · note: a teaching note in their words (what fits no setting) · note_edit / note_remove: an existing note · profile: their GENERAL profile, for every class",
+	}),
+	field: Type.Optional(Type.String({ enum: [...FEEDBACK_SETTING_FIELDS], description: `setting: pace (${PACES.map((p) => p.id).join(", ")}), difficulty = practice problem size (${DIFFICULTIES.map((d) => d.id).join(", ")}), material (${CLASS_MATERIALS.join(", ")}), language (en, nb)` })),
+	value: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "setting: the new value; null = back to the default" })),
+	skills: Type.Optional(Type.Array(Type.String(), { description: "depth, focus: the skills, by id or by name as the class names them" })),
+	depth: Type.Optional(Type.String({ enum: [...DEPTHS, "default"], description: "depth: recognize, recall, apply, derive; default takes the learner's own setting off" })),
+	state: Type.Optional(Type.String({ enum: ["focus", "skip", "normal"], description: "focus: first in Next up · skip: left out until un-skipped · normal: undo either" })),
+	assessment: Type.Optional(Type.String({ description: "depth, conditions: one quiz or exam (its id or title) instead of the whole class" })),
+	text: Type.Optional(Type.String({ maxLength: NOTE_TEXT_MAX, description: "note, note_edit: the note in the learner's words, short and specific · profile: one line for their general profile" })),
+	note: Type.Optional(Type.String({ description: "note_edit, note_remove: the existing note, by its text as quoted to you (or its id)" })),
+	mode: Type.Optional(Type.String({ enum: ["all", ...TEACHING_NOTE_MODES], description: "note, note_edit: which sessions follow it: all (default), learn, practice or review" })),
+	aids: Type.Optional(Type.Array(Type.String(), { description: "conditions: what is allowed in the room, replacing the list" })),
+	givenFormulas: Type.Optional(Type.Array(Type.String(), { description: "conditions: formulas printed on the exam, replacing the list" })),
+	minutes: Type.Optional(Type.Integer({ minimum: 1, maximum: MINUTES_MAX, description: "conditions: how long it is" })),
+	showWork: Type.Optional(Type.Boolean({ description: "conditions: full marks need the working shown" })),
+	format: Type.Optional(Type.Object({ open: Type.Number({ minimum: 0 }), mc: Type.Number({ minimum: 0 }), other: Type.Optional(Type.Number({ minimum: 0 })) }, { description: "conditions: the share of open response vs multiple choice (vs other), adding up to 1" })),
+	clear: Type.Optional(Type.Array(Type.String({ enum: [...conditionsFields] }), { description: "conditions: fields to take off" })),
+	clearAll: Type.Optional(Type.Boolean({ description: "conditions: remove every condition" })),
+	reason: Type.Optional(Type.String({ description: "depth, conditions: their words, short" })),
 });
+
+const feedbackInput = Type.Object({
+	scope: Type.Optional(Type.String({ enum: ["class", "session"], description: "class (default): the class keeps it · session: only this session (its pace and problem size change; nothing else is stored, you just teach that way)" })),
+	changes: Type.Array(feedbackChange, { minItems: 1, maxItems: FEEDBACK_CHANGES_MAX, description: "Every change the feedback implies, in one call" }),
+});
+
+const FEEDBACK_VOCABULARY =
+	"Map their words to the class's settings where one fits, and keep what fits no setting as a teaching note in their words: " +
+	"pace (\"too slow\", \"go faster\", \"too much repetition\": efficient or crash; \"too fast\": thorough) · difficulty, the size of practice problems (\"shorter problems\", \"exam-sized ones\") · " +
+	"depth of named skills, for the class or one assessment (\"I only need to recognize these for the quiz\": recognize; \"I need to be able to derive this\": derive) · " +
+	"focus / skip (\"skip the proofs, they're not on our exam\") · conditions, how an exam is sat · material (\"this class is mostly memorizing\") · language · " +
+	"note for style (\"no analogies\", \"more practice, fewer explanations\"); note_edit / note_remove to change or drop a note they take back. " +
+	"profile only when they say it holds for ALL their classes (\"always\", \"in every class\", \"in general\"); it never overrides a class setting. " +
+	"Over-teach rather than under-teach: when it is unclear whether they want less depth (\"this is too much\"), change the pace or the style first; lower a depth only when they say they don't need to know it that deeply, or name the exam.";
+
+/** One change as the feedback reply names it. */
+function feedbackLine(change: ClassChange): string {
+	const line = changeLine(change).replace(` ${CARD}`, "");
+	return line.endsWith(" Tell them that in one sentence.") ? line.slice(0, -" Tell them that in one sentence.".length) : line;
+}
+
+/** S4: `feedback_apply`, the one tool for feedback on how the class is taught or what it teaches (a session's Feedback
+ *  box, feedback typed in a session, Short question). Its guidance is its description only, so a session's system prompt
+ *  is unchanged. Every write is a change card with Undo; several are one card ("Applied 3 changes · Undo all"). */
+export function feedbackApplyTool(port: FeedbackPort): AgentTool<typeof feedbackInput> {
+	const where = port.inSession
+		? "Use it for the learner's feedback on how THIS CLASS is taught or what it teaches: their Feedback (a bracketed note says so and gives the scope), or feedback they type here (\"this is way too detailed\", \"go faster\", \"I need to be able to derive this\"). Never for a one-off answer, a question about the material, or a fact. "
+		: "Use it for the learner's feedback on how this class is taught or what it teaches (and, only when they say it holds for every class, on how they learn in general). Facts about the class (dates, lectures, what an exam covers) keep their own tools. ";
+	const after = port.inSession
+		? " Then reply in ONE short line that starts \"Got it:\" and names what changed, and go on, taught that way."
+		: " Then say in one short sentence what you changed (the card under it has Undo).";
+	return {
+		name: FEEDBACK_APPLY_TOOL,
+		label: FEEDBACK_APPLY_TOOL,
+		description: `Apply the learner's feedback in ONE call with every change it implies. ${where}${FEEDBACK_VOCABULARY} Skills by id or name; assessments by id or title.${port.inSession ? " scope: class (the default) unless they chose only this session." : ""}${after}`,
+		parameters: feedbackInput,
+		execute: async (_id, input: Static<typeof feedbackInput>) => {
+			const scope: FeedbackScope = input.scope === "session" ? "session" : "class";
+			const out = port.apply({ scope, changes: input.changes });
+			if (!out.ok) return refuse(`Nothing changed: ${out.error}. Fix the call and try again.`);
+			const { changes, notStored } = out.value;
+			const lines: string[] = [];
+			if (changes.length > 0) lines.push(`Applied ${changes.length} change${changes.length === 1 ? "" : "s"}:`, ...changes.map((c) => `- ${feedbackLine(c)}`));
+			if (notStored.length > 0) lines.push(`Not stored (only this session): ${notStored.join("; ")}. Teach that way for the rest of this session; the class keeps its settings.`);
+			lines.push(changes.length > 0 ? `The learner sees ${changes.length === 1 ? "it as a card" : "them as one card"} with Undo.${after}` : after.trim());
+			return text(lines.join("\n"), { changes, ...(notStored.length > 0 ? { notStored } : {}) });
+		},
+	};
+}
 
 function lectureLine(l: LectureView, names: ReadonlyMap<string, string>, files: Readonly<Record<string, string>>, position: StandingView["position"]): string {
 	const skills = l.skillIds.length > 0 ? ` · skills: ${l.skillIds.map((id) => `${names.get(id) ?? id} [${id}]`).join(", ")}` : " · skills: none placed";
@@ -910,23 +1009,8 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 			},
 		} satisfies AgentTool<typeof redraftInput>;
 	}
+	// S4: feedback on how the class is taught, mapped to every change it implies (and the global profile)
+	if (port.feedback) tools[FEEDBACK_APPLY_TOOL] = feedbackApplyTool(port.feedback);
 
 	return tools;
-}
-
-/** WP11: the teaching session's own tool (learn, practice, review, check): save feedback the learner gives IN THE CHAT
- *  about how this class is taught. Its guidance is the description only, so a session's system prompt is unchanged. */
-export function sessionClassNoteTool(port: SessionNotePort): AgentTool<typeof sessionNoteInput> {
-	return {
-		name: CLASS_NOTE_SAVE_TOOL,
-		label: CLASS_NOTE_SAVE_TOOL,
-		description:
-			"Save feedback the learner gives about HOW THIS CLASS IS TAUGHT (\"stop explaining with analogies\", \"give me the answer when I say I don't know\", \"shorter problems\") to the class's teaching notes, so every later session of the class follows it too. Only for lasting feedback on the teaching, never for a one-off answer, a question, or a fact. Write it in their words, short. Then say in one line what you saved (\"Saved for this class: …\") and teach that way from now on.",
-		parameters: sessionNoteInput,
-		execute: async (_id, input: Static<typeof sessionNoteInput>) => {
-			const out = port.save({ text: input.text, onlyThisMode: input.onlyThisKindOfSession === true });
-			if (!out.ok) return refuse(`Not saved: ${out.error}.`);
-			return text(changeLine(out.change), { change: out.change });
-		},
-	};
 }
