@@ -50,7 +50,8 @@ import { PRACTICE_CONCLUDE_TOOL, PRACTICE_PROBLEM_TOOL, type LhMarkerMessage, ty
 import { PLACEMENT_KNOWN_CONFIDENCE, sessionFinishOf } from "./course-session.ts";
 import { FSRS6Algorithm, FSRS6_DEFAULT_WEIGHTS, FSRS6_MODEL_BOUNDS } from "ts-fsrs/models/fsrs-6";
 import { prerequisiteClosure, topoOrder } from "./skills.ts";
-import type { Depth } from "./depth.ts";
+import { deeper, legacyEventDepth, type Depth } from "./depth.ts";
+import { isDepth } from "./depth-data.ts";
 
 /** FSRS's target: a skill needs review once recall falls below this. */
 export const DESIRED_RETENTION = 0.9;
@@ -240,7 +241,9 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 		const graded = graderRan ? gradesOf(details!.grades) : new Map<string, Grade>();
 		const own = link.skillIds.map((skillId) => {
 			const grade = graded.get(skillId) ?? (graderRan ? ("hard" as const) : undefined);
-			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}) };
+			// class redesign phase 1: the lesson's depth, frozen on the link at its start (absent: legacy, read as derive)
+			const depth = link.depths?.[skillId];
+			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}) };
 		});
 		// The lesson's recall openers (owner, 2026-11-13): a graded question on an earlier skill is a review of that skill.
 		const openers = (details as { openers?: unknown } | null | undefined)?.openers;
@@ -248,7 +251,7 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 			? openers.flatMap((o): SkillEvent[] => {
 					const { skill, grade } = (o ?? {}) as { skill?: unknown; grade?: unknown };
 					return typeof skill === "string" && !link.skillIds.includes(skill) && (GRADES as readonly unknown[]).includes(grade)
-						? [{ skillId: skill, at: finish.at, outcome: "solved" as const, grade: grade as Grade, placement: false }]
+						? [{ skillId: skill, at: finish.at, outcome: "solved" as const, grade: grade as Grade, placement: false, depth: "recall" as const }]
 						: [];
 				})
 			: [];
@@ -313,10 +316,13 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 			} else {
 				outcome = answer.dontKnow ? (link.retest ? "retestMiss" : "placementMiss") : "placementUnsure";
 			}
-			events.push({ skillId: info.skill, at: result.timestamp, outcome, placement: false });
+			// class redesign phase 1: a multiple-choice probe shows recognition, an open recall answer recall
+			events.push({ skillId: info.skill, at: result.timestamp, outcome, placement: false, depth: info.toolName === "probe" ? "recognize" : "recall" });
 		}
 	}
 	let active: string[] | null = null;
+	// class redesign phase 1: the depth the active problem was posed at (its own `depth`, else the link's per skill)
+	let posedAt: Depth | undefined;
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "custom" && (m as LhMarkerMessage).customType === "problem-dismissed") {
@@ -328,8 +334,10 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 		for (const block of assistant.content) {
 			if (block.type !== "toolCall" || !clean.has(block.id)) continue;
 			if (block.name === PRACTICE_PROBLEM_TOOL) {
-				const skills = (block.arguments as { skills?: unknown } | undefined)?.skills;
+				const args = block.arguments as { skills?: unknown; depth?: unknown } | undefined;
+				const skills = args?.skills;
 				active = Array.isArray(skills) ? skills.filter((s): s is string => typeof s === "string") : [];
+				posedAt = isDepth(args?.depth) ? args.depth : undefined;
 			} else if (block.name === PRACTICE_CONCLUDE_TOOL) {
 				const args = block.arguments as { outcome?: unknown; grades?: unknown } | undefined;
 				const outcome = args?.outcome;
@@ -342,7 +350,8 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 					const graderRan = !!details && typeof details === "object" && Array.isArray((details as { grades?: unknown }).grades);
 					for (const skillId of new Set(active)) {
 						const grade = graded.get(skillId) ?? (graderRan && outcome === "solved" ? "hard" : undefined);
-						events.push({ skillId, at: assistant.timestamp, outcome: outcome as ProblemOutcome, ...(grade ? { grade } : {}), placement: link.mode === "placement" });
+						const depth = posedAt ?? link.depths?.[skillId];
+						events.push({ skillId, at: assistant.timestamp, outcome: outcome as ProblemOutcome, ...(grade ? { grade } : {}), placement: link.mode === "placement", ...(isDepth(depth) ? { depth } : {}) });
 					}
 				}
 				active = null;
@@ -350,6 +359,40 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 		}
 	}
 	return events;
+}
+
+// ─── the depth evidence shows (class redesign phase 1, core/depth.ts) ────────
+
+/** The depth one piece of evidence was asked at: its own tag, else the legacy reading (a finished lesson = derive, a
+ *  placement answer = recognize, any other problem = apply). */
+export function eventDepth(e: Pick<SkillEvent, "depth" | "outcome">): Depth {
+	if (e.depth && isDepth(e.depth)) return e.depth;
+	if (e.outcome === "finished") return legacyEventDepth("lesson");
+	if (e.outcome === "placementKnown" || e.outcome === "placementGood" || e.outcome === "placementUnsure" || e.outcome === "placementMiss" || e.outcome === "retestMiss") return legacyEventDepth("probe");
+	return legacyEventDepth("problem");
+}
+
+/** Outcomes that can be a CLEAN, UNAIDED answer. Hinted solves, gave-up, taught and moved-on never are; a placement
+ *  answer only when confident and right (`placementKnown`: owner, when unsure the stricter bar). */
+const CLEAN_OUTCOMES: ReadonlySet<SkillOutcome> = new Set<SkillOutcome>(["solved", "finished", "placementKnown"]);
+
+/** Is this a clean, unaided answer: a clean outcome rated good or easy (the grader's grade, else the outcome's default)? */
+export function isCleanEvidence(e: Pick<SkillEvent, "outcome" | "grade">): boolean {
+	if (!CLEAN_OUTCOMES.has(e.outcome)) return false;
+	const grade = e.grade ?? defaultGrade(e.outcome);
+	return grade === "good" || grade === "easy";
+}
+
+/** The deepest depth a clean, unaided answer on the skill has shown; undefined with none. It never exceeds any one
+ *  event's own depth: a recognize-level MC answer certifies recognize, never apply. Pure. */
+export function depthShown(events: readonly SkillEvent[], skillId: string): Depth | undefined {
+	let shown: Depth | undefined;
+	for (const e of events) {
+		if (e.skillId !== skillId || !isCleanEvidence(e)) continue;
+		const d = eventDepth(e);
+		shown = shown ? deeper(shown, d) : d;
+	}
+	return shown;
 }
 
 /** Fold every skill event (any order — sorted here) into memory states.

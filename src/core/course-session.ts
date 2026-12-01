@@ -13,6 +13,7 @@
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseMode } from "./contracts/course.ts";
+import type { ExamConditions, ResolvedDepth } from "./depth.ts";
 import type { SkillWeightValue } from "./exam-plan.ts";
 import type { LessonLanguage } from "./language.ts";
 import { newGraphContextMessage, newMessageId, type GraphContextPick, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
@@ -143,6 +144,18 @@ export interface SessionSkill {
 	requires?: readonly string[];
 	/** Exam priority weight (0–3; placement context when exam weights exist). */
 	priority?: SkillWeightValue;
+	/** Class redesign phase 1: how deep this session needs the skill (core/depth.ts resolveDepth, for the session's
+	 *  target assessment when it covers the skill). Plain data for the course section; absent renders nothing. */
+	depth?: ResolvedDepth;
+}
+
+/** Class redesign phase 1: the assessment a course session works toward and how it is sat (server/courses.ts
+ *  sessionTargetOf / sessionConditionsOf). Plain data for the course section; every field optional. */
+export interface CourseSessionTarget {
+	/** The target assessment, when the session has one. */
+	assessment?: { id: string; kind: string; title: string; date?: string };
+	/** Its own conditions, else the class-wide ones. */
+	conditions?: ExamConditions;
 }
 
 export const COURSE_MODE_LABEL: Record<CourseMode, string> = {
@@ -172,6 +185,8 @@ export interface CourseContextDetails {
 	title: string;
 	mode: CourseMode;
 	skills: Array<{ id: string; name: string; statement: string }>;
+	/** Class redesign phase 1: the session's target conditions when it started (absent: none known). */
+	conditions?: ExamConditions;
 }
 
 const stateLabel = (s: SessionSkill) => {
@@ -189,6 +204,8 @@ export function newCourseContextMessage(opts: {
 	background?: readonly SessionSkill[];
 	propositions: readonly GraphContextPick[];
 	chains: readonly string[];
+	/** Class redesign phase 1: the target's conditions, carried on the card's details (no marker text). */
+	conditions?: ExamConditions;
 }): LhMarkerMessage {
 	const marker = newGraphContextMessage(opts.propositions, opts.chains);
 	const lines = [
@@ -219,6 +236,7 @@ export function newCourseContextMessage(opts: {
 		title: opts.courseTitle,
 		mode: opts.mode,
 		skills: opts.skills.map((s) => ({ id: s.id, name: s.name, statement: s.statement })),
+		...(opts.conditions ? { conditions: opts.conditions } : {}),
 	};
 	return {
 		...marker,
@@ -332,6 +350,8 @@ export function coursePromptSection(
 	recentSolved: readonly RecentSolvedForPrompt[] = [],
 	/** The skill's vocabulary block (WP5, core/coverage-ledger.ts vocabularySection); absent or "" adds nothing. */
 	vocabulary?: string,
+	/** Class redesign phase 1: the session's target and its conditions (data only; each skill's depth rides `skills`). */
+	_target?: CourseSessionTarget,
 ): string {
 	const body: string[] = [];
 	if (mode === "ask") {

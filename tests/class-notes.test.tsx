@@ -533,7 +533,7 @@ describe("Short question: how the class is taught and what it teaches", () => {
 		assert.equal(toolResult(chatId, "bad").isError, true);
 	});
 
-	it("skill_map_redraft: starts a re-draft with the learner's words as its feedback; the approved map stays until approval", async () => {
+	it("skill_map_redraft: starts a re-draft with the learner's words as its feedback; the approved map stays until the new one lands", async () => {
 		const { courseId } = approvedCourse();
 		const m = materialStore.add(courseId, { kind: "text", name: "Syllabus.md", ext: ".md", bytes: new TextEncoder().encode("# Arm\n") });
 		materialStore.update(courseId, m.id, { status: "ready", profile: "P" });
@@ -541,8 +541,9 @@ describe("Short question: how the class is taught and what it teaches", () => {
 		const tools = classFactsTools(port);
 		const started = await tools.skill_map_redraft!.execute("rd1", { instruction: "I want to learn the hand too" });
 		assert.equal((started.details as { started?: boolean }).started, true, (started.content[0] as { text: string }).text);
-		assert.match((started.content[0] as { text: string }).text, /waits for their approval under "Skill map"/);
-		assert.equal(getCourse(courseId).skills.length, 4, "nothing changes before approval");
+		// class redesign phase 1: the new map activates as it lands; nothing changes before that
+		assert.match((started.content[0] as { text: string }).text, /becomes the class's map as soon as it is ready/);
+		assert.equal(getCourse(courseId).skills.length, 4, "nothing changes before the new map lands");
 		for (let i = 0; i < 200 && courses.courseDrafting(courseId); i++) await new Promise((r) => setTimeout(r, 5));
 		assert.equal(getCourse(courseId).status, "active", "the approved map stays (the run settles: no model in tests)");
 		assert.equal(getCourse(courseId).skills.length, 4);

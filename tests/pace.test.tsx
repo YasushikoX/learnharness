@@ -90,9 +90,10 @@ describe("the pace core", () => {
 		assert.equal(JSON.parse(quoted), hostile, "and it reads back exactly");
 	});
 
-	it("the exam is stated plainly, not quoted as a note, and Thorough keeps the usual depth", () => {
+	it("the exam is stated plainly, not quoted as a note, and no longer says to keep the usual depth (class redesign phase 1)", () => {
 		const thorough = paceSection("teacher", "thorough", undefined, "14 Dec 2026, 30 days left");
-		assert.match(thorough, /^<pace>\nThe learner's exam: 14 Dec 2026, 30 days left\. Use it to judge how much to cover and what to cut, but keep the usual depth unless he asks to move faster\.\n<\/pace>$/);
+		assert.match(thorough, /^<pace>\nThe learner's exam: 14 Dec 2026, 30 days left\. Use it to judge how much to cover and what to cut\.\n<\/pace>$/);
+		assert.doesNotMatch(thorough, /usual depth/);
 		assert.doesNotMatch(thorough, /own note|quoted as data/);
 		const crash = paceSection("teacher", "crash", undefined, "14 Dec 2026, 30 days left");
 		assert.match(crash, /CRASH COURSE[\s\S]*The learner's exam: 14 Dec 2026, 30 days left\. Use it to judge how much to cover and what to cut\.\n<\/pace>$/);
@@ -327,20 +328,23 @@ describe("a course's default pace and the Learn start", () => {
 		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "efficient");
 	});
 
-	it("with no course pace, a Learn session takes the global default", () => {
+	it("with no course pace, a class session is Efficient: the global default is for sessions outside a class (class redesign phase 1)", () => {
 		writeSettings({ version: 1, general: { pace: "crash" } });
-		const { courseId, skillId } = learnableCourse("Global wins");
+		const { courseId, skillId } = learnableCourse("Class default");
 		const out = courses.createCourseSession(courseId, "learn", skillId);
 		assert.ok(out.ok);
-		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "crash");
+		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "efficient");
 	});
 
-	it("with no course pace and no default, a Learn session is Thorough", () => {
+	it("with no course pace and no default, a Learn session is Efficient; an explicit pick still wins", () => {
 		writeSettings({ version: 1 });
-		const { courseId, skillId } = learnableCourse("Factory thorough");
+		const { courseId, skillId } = learnableCourse("Factory class pace");
 		const out = courses.createCourseSession(courseId, "learn", skillId);
 		assert.ok(out.ok);
-		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "thorough");
+		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "efficient");
+		const picked = courses.createCourseSession(courseId, "learn", skillId, "thorough");
+		assert.ok(picked.ok);
+		assert.equal(chatStore.getChat(picked.value.id)?.settings?.pace, "thorough", "the learner's pick wins");
 	});
 
 	it("POST sessions with a bad pace is a 400", async () => {

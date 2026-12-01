@@ -10,7 +10,7 @@
  * stored. Pure types + tiny pure helpers.
  */
 
-import type { ExamConditions, SkillDepths } from "../depth.ts";
+import type { Depth, ExamConditions, ResolvedDepth, SkillDepths } from "../depth.ts";
 import type { LessonLanguage } from "../language.ts";
 import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
@@ -314,6 +314,11 @@ export interface ChatCourseLink {
 	 *  keys its prompt shows and, for a Learn session, its whole vocabulary obligation at finish. Absent: the class had no
 	 *  vocabulary mapping when the session started, and the session owes none. */
 	vocabulary?: string[];
+	/** Class redesign phase 1: each session skill's required depth when the session started (core/depth.ts
+	 *  resolveDepth, for the session's target assessment if any), frozen like `vocabulary`. The evidence a session leaves
+	 *  is tagged with it (a finished lesson; a practice problem posed without its own `depth`). Absent on older sessions:
+	 *  their evidence reads legacyEventDepth. */
+	depths?: Record<string, Depth>;
 }
 
 // ─── The API payloads ───────────────────────────────────────────────────────
@@ -392,6 +397,12 @@ export interface CourseSkillView {
 	weightReason?: string;
 	/** WP11: the learner asked to focus on it (first in Next up) or to skip it (left out of every pick). */
 	focus?: "focus" | "skip";
+	/** Class redesign phase 1: how deep THIS class needs it (core/depth.ts resolveDepth, the class layer: the class's
+	 *  entry, else the default for its material, marked estimated). The depth pill reads it. */
+	depth?: ResolvedDepth;
+	/** Class redesign phase 1: the deepest depth a clean, unaided answer has shown (core/mastery.ts depthShown); absent
+	 *  with no such evidence. "shown at apply" on the row. */
+	depthShown?: Depth;
 	priority: number;
 	/** What its last finished lesson said the learner showed and should practice (the finish_lesson summary). */
 	lessonNote?: { summary: string; at: string; chatId: string };

@@ -232,7 +232,8 @@ function refuse(t: string): AgentToolResult<unknown> {
 }
 
 function line(a: Assessment, names: ReadonlyMap<string, string>): string {
-	const skills = a.skillIds.length > 0 ? ` · skills: ${a.skillIds.map((id) => `${names.get(id) ?? id} [${id}]`).join(", ")}` : "";
+	// class redesign phase 1: no skills and no allSkills is "scope not mapped", never the whole class
+	const skills = a.allSkills ? " · skills: every skill on the map" : a.skillIds.length > 0 ? ` · skills: ${a.skillIds.map((id) => `${names.get(id) ?? id} [${id}]`).join(", ")}` : " · scope not mapped";
 	return `- [${a.id}] ${a.title} (${a.kind}) · ${a.date ? dateWithWeekday(a.date) : "no date"}${a.topics ? ` · topics: ${a.topics}` : ""}${skills}${a.legacy ? " · (the class's exam date)" : ""}`;
 }
 
@@ -782,13 +783,13 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 			name: SKILL_MAP_REDRAFT_TOOL,
 			label: SKILL_MAP_REDRAFT_TOOL,
 			description:
-				"When the learner wants a topic taught that the class's skill map does not have (\"I want to learn Fourier series too\"), or wants the map changed in another way they describe, start a re-draft of the skill map with their instruction. It runs in the background; the new map waits for their approval under \"Skill map\" on the class page (you cannot approve it). Tell them that in one sentence. For a skill the map already has, use skill_focus_set instead.",
+				"When the learner wants a topic taught that the class's skill map does not have (\"I want to learn Fourier series too\"), or wants the map changed in another way they describe, start a re-draft of the skill map with their instruction. It runs in the background; the new map becomes the class's map as soon as it is ready (terms it leaves unassigned show on the class page under \"Skill map\"). Tell them that in one sentence. For a skill the map already has, use skill_focus_set instead.",
 			parameters: redraftInput,
 			execute: async (_id, input: Static<typeof redraftInput>) => {
 				if (!input.instruction.trim()) return refuse("Give the learner's instruction: what they want taught.");
 				const out = redraft(input.instruction.trim());
 				if (!out.ok) return refuse(`Not started: ${out.error}.`);
-				return text("Started re-drafting the skill map with the learner's instruction. The new map waits for their approval under \"Skill map\" in the class page's side panel; nothing changes before that. Tell them where to look, in one sentence.", { started: true });
+				return text("Started re-drafting the skill map with the learner's instruction. The new map becomes the class's map as soon as it is ready; they can see it, and change it again, under \"Skill map\" in the class page's side panel. Tell them that in one sentence.", { started: true });
 			},
 		} satisfies AgentTool<typeof redraftInput>;
 	}

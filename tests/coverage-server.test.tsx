@@ -277,16 +277,18 @@ describe("approval with a vocabulary proposal", () => {
 		shown: { full: 5, names: 0, omitted: 0 },
 	});
 
-	it("refuses while core terms are unassigned, listing them, and writes nothing", () => {
+	it("approves with unassigned core terms left UNRESOLVED: no 409, no exclusion the learner did not make, shown as unassigned (class redesign phase 1)", () => {
 		const c = drafted(proposal());
 		const before = skillStore.readSkillLines().length;
 		const r = courses.approveCourse(c.id);
-		assert.equal(r.ok, false);
-		assert.equal(!r.ok && r.status, 409);
-		assert.match(!r.ok ? r.error : "", /^3 core terms are neither assigned to a skill nor excluded: (ideal|unit|Field)/);
-		assert.match(!r.ok ? r.error : "", /Leave 3 unassigned/);
-		assert.equal(skillStore.readSkillLines().length, before, "no skill written");
-		assert.equal(courseStore.getCourse(c.id)!.status, "draft");
+		assert.ok(r.ok, !r.ok ? r.error : "");
+		assert.ok(skillStore.readSkillLines().length > before, "the skills are written");
+		const record = courseStore.getCourse(c.id)!;
+		assert.equal(record.status, "active");
+		assert.deepEqual(record.coverage!.items.map((i) => i.entryId).sort(), ["t_field", "t_ring"], "no item for the unresolved terms");
+		assert.ok(record.coverage!.items.every((i) => i.excluded === undefined && !i.leftAtApproval), "nothing excluded on the learner's behalf");
+		const v = courses.courseView(c.id)!.coverage!;
+		assert.deepEqual(v.unassigned.map((e) => e.name).sort(), ["Field", "ideal", "unit"], "visible on the class page");
 	});
 
 	it("the student assigns and excludes on the draft, then approval goes through with skill ids", () => {
@@ -313,15 +315,15 @@ describe("approval with a vocabulary proposal", () => {
 		assert.deepEqual(left.map((i) => [i.entryId, i.excluded]).sort(), [["t_Field", "left out at approval"], ["t_ideal", "left out at approval"], ["t_unit", "left out at approval"]]);
 	});
 
-	it("a draft without a proposal, when the live glossary has core terms, is an empty mapping: refused with the list (review 1, finding 4)", () => {
+	it("a draft without a proposal, when the live glossary has core terms, is an empty mapping: every core term unresolved (review 1, finding 4; class redesign phase 1)", () => {
+		const unmapped = drafted(undefined);
+		const auto = courses.approveCourse(unmapped.id);
+		assert.ok(auto.ok, !auto.ok ? auto.error : "");
+		assert.equal(courses.courseView(unmapped.id)!.coverage!.unassigned.length, 5, "all five stay visible as unassigned");
 		const c = drafted(undefined);
-		const r = courses.approveCourse(c.id);
-		assert.equal(r.ok, false);
-		assert.equal(!r.ok && r.status, 409);
-		assert.match(!r.ok ? r.error : "", /^5 core terms are neither assigned to a skill nor excluded/);
-		assert.equal(courseStore.getCourse(c.id)!.status, "draft", "nothing written");
-		// the draft review shows those entries with the same actions, and offers the mapping pass
-		const html = renderToStaticMarkup(<CourseBody data={{ ...courses.courseView(c.id)!, drafting: false }} busy={false} error={null} onDraft={() => {}} onApprove={() => {}} onStart={() => {}} materialCount={1} onCoverage={{ edit: () => {}, map: () => {}, approveLeaving: () => {} }} />);
+		// the draft review (shown while a draft waits: read-only reads never activate it) has those entries with the same
+		// actions, and offers the mapping pass
+		const html = renderToStaticMarkup(<CourseBody data={{ ...courses.courseView(c.id, { readOnly: true })!, drafting: false }} busy={false} error={null} onDraft={() => {}} onApprove={() => {}} onStart={() => {}} materialCount={1} onCoverage={{ edit: () => {}, map: () => {}, approveLeaving: () => {} }} />);
 		assert.match(html, /data-testid="draft-coverage-empty"/);
 		assert.match(html, /data-testid="draft-coverage-map"[^>]*>Map the class&#x27;s terms</);
 		assert.match(html, /5 new terms are not assigned to a skill/);
@@ -366,15 +368,14 @@ describe("approval with a vocabulary proposal", () => {
 				coverage: { items: [{ entryId: "t_ring", name: "ring", skills: ["s2"] }, { entryId: "t_unit", name: "unit", skills: ["s1"] }], links: [], dropped: [], incomplete: [], shown: { full: 5, names: 0, omitted: 0 } },
 			},
 		});
-		const refused = courses.approveCourse(c.id);
-		assert.equal(refused.ok, false, "field and Field lost their skill: unassigned, so listed");
-		assert.match(!refused.ok ? refused.error : "", /2 core terms are neither assigned.*(field|Field)/);
-		assert.ok(cov.editCourseCoverage(c.id, "draft", { action: "assign", key: "t_field", skill: "s2" }).ok);
-		assert.ok(cov.editCourseCoverage(c.id, "draft", { action: "assign", key: "t_Field", skill: "s2" }).ok);
+		// class redesign phase 1: field and Field lost their skill; approval no longer refuses, they stay unresolved
 		const r = courses.approveCourse(c.id);
 		assert.ok(r.ok, !r.ok ? r.error : "");
 		const record = courseStore.getCourse(c.id)!;
 		const by = new Map(record.coverage!.items.map((i) => [i.entryId, i]));
+		assert.equal(by.get("t_field")!.skills, undefined, "unresolved, not excluded");
+		assert.equal(by.get("t_field")!.excluded, undefined);
+		assert.deepEqual(courses.courseView(c.id)!.coverage!.unassigned.map((e) => e.name).sort(), ["Field", "field"]);
 		assert.deepEqual(by.get("t_ring")!.skills, ["sk_rings"], "the earlier assignment wins over the re-draft's proposal");
 		assert.equal(by.get("t_unit")!.excluded, "the student's call", "an earlier exclusion is kept");
 		assert.deepEqual(record.coverage!.links, [["t_Field", "t_field"]], "a link whose members exist is kept");
@@ -467,7 +468,8 @@ describe("the course page's coverage view", () => {
 				coverage: { items: [{ entryId: "t_ring", name: "ring", skills: ["s1"] }], links: [], dropped: ["t_ghost"], incomplete: [], shown: { full: 5, names: 0, omitted: 0 } },
 			},
 		});
-		const html = renderToStaticMarkup(<CourseBody data={{ ...courses.courseView(c.id)!, drafting: false }} busy={false} error={null} onDraft={() => {}} onApprove={() => {}} onStart={() => {}} materialCount={1} onCoverage={{ edit: () => {}, map: () => {}, approveLeaving: () => {} }} />);
+		// read-only: a non-read-only read activates the draft (class redesign phase 1); the review shows while one waits
+		const html = renderToStaticMarkup(<CourseBody data={{ ...courses.courseView(c.id, { readOnly: true })!, drafting: false }} busy={false} error={null} onDraft={() => {}} onApprove={() => {}} onStart={() => {}} materialCount={1} onCoverage={{ edit: () => {}, map: () => {}, approveLeaving: () => {} }} />);
 		assert.match(html, /data-testid="draft-terms-s1"[^>]*>Terms: ring</);
 		assert.match(html, /4 new terms are not assigned to a skill/);
 		assert.match(html, /data-testid="draft-leave-unassigned"[^>]*>Leave 4 terms unassigned</);

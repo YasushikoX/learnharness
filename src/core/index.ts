@@ -96,6 +96,8 @@ export * from "./lectures.ts";
 // Class teaching notes, material kind, focus and skip (WP11, 2026-11-30).
 export * from "./class-notes.ts";
 export * from "./depth.ts";
+// Class redesign phase 1: reading, writing and syncing the depth overlay.
+export * from "./depth-data.ts";
 export * from "./skill-focus.ts";
 // The one on-screen date (UI round 8, 2026-11-25).
 export * from "./dates.ts";
