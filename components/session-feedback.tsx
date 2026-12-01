@@ -101,7 +101,9 @@ export function FeedbackForm({
 			<fieldset className="space-y-1.5" aria-label="Where it applies">
 				<label className="flex items-center gap-2 text-chrome">
 					<input type="radio" name="feedback-scope" className="size-4 accent-primary" checked={d.scope === "class"} onChange={() => setD((x) => ({ ...x, scope: "class" }))} data-testid="feedback-scope-class" />
-					This class <span className="text-muted-foreground">(its settings and notes change to match)</span>
+					<span>
+						This class <span className="text-muted-foreground">(its settings and notes change to match)</span>
+					</span>
 				</label>
 				{d.scope === "class" && noteMode && (
 					<label className="ml-6 flex items-center gap-2 text-meta text-muted-foreground">

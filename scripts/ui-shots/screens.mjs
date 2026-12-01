@@ -386,7 +386,7 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(83, "feedback-reply", "S4: the Feedback card, the grouped changes and the tutor's one-line \"Got it:\" reply naming what changed.", { around: [testId("teaching-feedback"), testId("feedback-changes")], pad: 120 });
 		// CR1 final pass (S4 review 1): a Feedback the tutor answered without applying it, kept as a teaching note
 		await visit(`/chat/${ids.quiz}`, testId("teaching-feedback-fallback"));
-		await (await visible(testId("teaching-feedback"))).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await (await visible(testId("teaching-feedback-fallback"))).evaluate(node => node.closest("[data-testid=teaching-feedback]").scrollIntoView({ block: "start" }));
 		await capture(84, "feedback-fallback-card", "A Feedback the tutor did not apply (a reply in prose only): its words kept as a class teaching note, with Undo.", { around: [testId("teaching-feedback")], pad: 64 });
 		await visit(`/chat/${ids.practice}?feedback=1`, testId("feedback-popover"));
 		await capture(71, "feedback-popover", "Feedback beside Finish: what should change, This class (only in practice) or Only this session.", { around: [testId("session-feedback"), testId("feedback-popover")], pad: 24 });
