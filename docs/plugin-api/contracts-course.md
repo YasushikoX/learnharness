@@ -20,10 +20,11 @@ export interface ChatCourseLink {
     skillIds: string[];
     retest?: boolean;
     vocabulary?: string[];
+    depths?: Record<string, Depth>;
 }
 ```
 
-**Related types:** [CourseMode](contracts-course.md#coursemode).
+**Related types:** [CourseMode](contracts-course.md#coursemode), [Depth](depth.md#depth).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -32,6 +33,7 @@ export interface ChatCourseLink {
 - [skillIds](#chatcourselink-skillids)
 - [retest](#chatcourselink-retest)
 - [vocabulary](#chatcourselink-vocabulary)
+- [depths](#chatcourselink-depths)
 
 ### ChatCourseLink courseId
 
@@ -70,6 +72,17 @@ vocabulary mapping when the session started, and the session owes none.
 
 ```ts
 vocabulary?: string[];
+```
+
+### ChatCourseLink depths
+
+Class redesign phase 1: each session skill's required depth when the session started (core/depth.ts
+resolveDepth, for the session's target assessment if any), frozen like `vocabulary`. The evidence a session leaves
+is tagged with it (a finished lesson; a practice problem posed without its own `depth`). Absent on older sessions:
+their evidence reads legacyEventDepth.
+
+```ts
+depths?: Record<string, Depth>;
 ```
 
 ## CourseMode
