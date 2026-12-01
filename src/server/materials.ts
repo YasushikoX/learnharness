@@ -36,6 +36,7 @@ import {
 	type IndexMaterialOptions,
 } from "./material-indexing.ts";
 import { hasProfile } from "../agent/subagents/material-digest.ts";
+import { maybeWeighCourse } from "./courses.ts";
 import { stores } from "./stores.ts";
 
 /**
@@ -68,6 +69,11 @@ function runs(): Map<string, Run> {
 	return g[KEY];
 }
 const runKey = (chatId: string, id: string) => `${chatId}/${id}`;
+
+function finishMaterialRun(ownerId: string, key: string): void {
+	runs().delete(key);
+	if (ownerId.startsWith("course_")) maybeWeighCourse(ownerId);
+}
 /** A conversion's progress onto its live run (listMaterials shows it). */
 const progressTo = (key: string) => (progress: MaterialConversionProgress | undefined) => {
 	const run = runs().get(key);
@@ -193,7 +199,7 @@ function startProfile(chatId: string, material: LessonMaterial): Promise<void> {
 			return void materialStore.update(chatId, material.id, { status: "error", error: err instanceof Error ? err.message : String(err) });
 		}
 		await indexAndProfile(chatId, target, engine, controller.signal, key, "profiler");
-	})().finally(() => runs().delete(key));
+	})().finally(() => finishMaterialRun(chatId, key));
 	runs().set(key, { promise, controller });
 	return promise;
 }
@@ -208,6 +214,11 @@ export function listMaterials(chatId: string): LessonMaterial[] {
 		const m = run?.progress || run?.indexing ? { ...stored, conversionProgress: run.progress, indexingProgress: run.indexing } : stored;
 		return m.status !== "reading" && !fs.existsSync(stores.materialStore.filePath(chatId, m)) ? { ...m, originalElsewhere: true } : m;
 	});
+}
+
+/** Ready-looking files can still be converting or re-indexing. */
+export function materialsBeingRead(ownerId: string, materials: readonly LessonMaterial[]): boolean {
+	return materials.some((m) => m.status === "reading" || runs().has(runKey(ownerId, m.id)));
 }
 
 /**
@@ -267,7 +278,7 @@ export function retryMaterialConversion(ownerId: string, id: string): Result<Les
 		if (unfinished && !signal.aborted && current(ownerId, id)?.indexingError?.message === unfinished.message) stores.materialStore.update(ownerId, id, { indexingError: undefined });
 	})()
 		.catch(() => {})
-		.finally(() => runs().delete(key));
+		.finally(() => finishMaterialRun(ownerId, key));
 	runs().set(key, { promise, controller });
 	return { ok: true, value: material };
 }
@@ -291,7 +302,7 @@ function startIndexing(ownerId: string, id: string, refusal: (m: LessonMaterial)
 	}
 	const controller = new AbortController();
 	const opts = { signal: controller.signal, store: stores.materialStore, model: { engine, chatId: ownerId }, onProgress: indexingTo(key) };
-	const promise = work(material, opts).then(() => {}, () => {}).finally(() => runs().delete(key));
+	const promise = work(material, opts).then(() => {}, () => {}).finally(() => finishMaterialRun(ownerId, key));
 	runs().set(key, { promise, controller });
 	return { ok: true, value: material };
 }
@@ -384,7 +395,9 @@ export async function addLinkMaterial(chatId: string, url: string): Promise<Resu
 /** Remove one material, stopping its read if one is running. */
 export function removeMaterial(chatId: string, id: string): boolean {
 	runs().get(runKey(chatId, id))?.controller.abort();
-	return stores.materialStore.remove(chatId, id);
+	const removed = stores.materialStore.remove(chatId, id);
+	if (removed && chatId.startsWith("course_")) queueMicrotask(() => maybeWeighCourse(chatId));
+	return removed;
 }
 
 /** Wait (bounded) until no material of the lesson is still being read. */

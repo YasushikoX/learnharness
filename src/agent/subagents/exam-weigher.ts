@@ -1,21 +1,20 @@
 /**
- * The exam weigher (owner, 2026-11-13; spec: docs/courses.md §2): one model pass over a course's sources and its
- * approved skill list that says how much the course's EXAMS use each skill (0-3, core/exam-plan.ts). The learner
- * presses "Weigh by exams" on the course page; the weights order Next up and feed the pace forecast.
- *
- * A small agentic loop (runSubmitAgent): the material lookup tools and ONE submit_weights call. The submit
- * validation refuses a missing, repeated or unknown skill, so an incomplete answer is retried here.
+ * One pass over the class's sources for exam weights, skill depths, and assessment conditions.
+ * The model reads the material and can repair an invalid submit_weights call in the same loop.
  */
 
 import { Type, type Static } from "typebox";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { cleanLine, NOTE_MAX, type Assessment } from "../../core/assessments.ts";
+import { DEFAULT_FORMAT, defaultDepth } from "../../core/depth.ts";
+import type { ClassMaterial } from "../../core/class-notes.ts";
 import { parseWeightValue, sanitizePastExams, type SkillWeightValue } from "../../core/exam-plan.ts";
 import { withLanguageDirective, type LessonLanguage } from "../../core/language.ts";
 import type { PiEngine } from "../models.ts";
 import { runSubmitAgent } from "./submit-agent.ts";
 
-const INSTRUCTIONS = `You weigh how much a course's EXAMS use each of its skills. You get the course's sources and its skill list. Find the sources that show what is examined: past exams and solutions first, then exercise sets marked as exam preparation, then the syllabus. Read them with the lookup tools (material_search, material_read); do not rely on the profiles alone.
+const INSTRUCTIONS = `Read the class files with material_search and material_read to find what is assessed, how deeply each skill is tested, and the exam conditions. Use profiles to locate the relevant pages. Explicit teacher instructions and rubric scope take precedence, then past exams and solutions, then homework and exercise sets, then syllabus verbs.
 
 Give every skill one weight:
  3  in nearly every exam, or worth many points
@@ -24,7 +23,31 @@ Give every skill one weight:
  0  in the syllabus but never examined, or explicitly excluded
 A skill a heavy problem cannot be solved without counts with that problem. Give a one-line reason naming the evidence ("Exam 2025 task 3, 2024 task 2"). Say plainly in the summary when you found no past exams.
 
-DELIVERABLE: ONE submit_weights call: a short summary (2-3 sentences: which sources you used, how many past exams you found), pastExams (the number of past exams you found and used, 0 if the sources show none), and one entry for EVERY listed skill, by its id.`;
+Give every skill a class depth, with a separate one-line reason naming the relevant task or source. Identify or distinguish means recognize. State or define from memory means recall. Solve or compute means apply. Prove, derive or explain why means derive. A formula supplied on the exam sheet is never a recall requirement. Classify what students do with it, such as recognizing or applying it. When unsure between two depths, choose the deeper one and mark it estimated. With no evidence use the class's fallback depth and mark it estimated. Use exams as the source when explicit teacher instructions, a rubric, or an exam or quiz directly supports the depth. Use estimated when uncertain or relying on homework or syllabus verbs alone.
+
+Give class-wide conditions and conditions for each listed assessment by id. Record aids, formulas printed on the paper, minutes and whether working is required only when the files support them. For each format mix give the share of question items that are open response, multiple choice (including true/false and matching), and other, as numbers from 0 to 1 that sum to 1. Use the assessment itself, explicit teacher instructions or relevant past papers first. Estimate from similar quizzes or homework when direct evidence is missing. With no evidence, mark estimated and use the fallback mix below. Cite the evidence or explain the estimate on one line. Use source exams for directly supported conditions and estimated for uncertain ones.
+
+For each assessment give sparse skill depth overrides when its requirements differ from the class depths. Follow any explicit scope supplied for that assessment. An unmapped scope means coverage is unknown. Use only supported overrides and leave skillDepths empty when none apply.
+
+DELIVERABLE: ONE submit_weights call with a short summary (2-3 sentences), pastExams (how many past exams you found and used, or 0), weights with a depth for EVERY listed skill, class conditions, and one entry for EVERY listed assessment (an empty array if none are listed).`;
+
+const sourceSchema = Type.Union([Type.Literal("exams"), Type.Literal("estimated")]);
+const reasonSchema = Type.String({ minLength: 1, maxLength: NOTE_MAX, description: "One line naming the evidence or explaining the estimate" });
+const depthSchema = Type.Object({
+	depth: Type.Union([Type.Literal("recognize"), Type.Literal("recall"), Type.Literal("apply"), Type.Literal("derive")]),
+	source: sourceSchema,
+	reason: reasonSchema,
+});
+const share = Type.Number({ minimum: 0, maximum: 1 });
+const conditionsSchema = Type.Object({
+	aids: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 12 })),
+	givenFormulas: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { maxItems: 24 })),
+	minutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
+	showWork: Type.Optional(Type.Boolean()),
+	format: Type.Object({ open: share, mc: share, other: Type.Optional(share) }),
+	source: sourceSchema,
+	reason: reasonSchema,
+});
 
 const weightsSchema = Type.Object({
 	summary: Type.String({ minLength: 1, description: "2-3 sentences: the sources used, how many past exams were found" }),
@@ -34,9 +57,16 @@ const weightsSchema = Type.Object({
 			skill: Type.String({ minLength: 1, description: "A skill id from the list" }),
 			weight: Type.Integer({ minimum: 0, maximum: 3, description: "0 not examined, 1 sometimes, 2 often, 3 nearly every exam" }),
 			reason: Type.String({ description: "One line naming the evidence" }),
+			depth: depthSchema,
 		}),
 		{ minItems: 1, description: "One entry for every listed skill" },
 	),
+	conditions: conditionsSchema,
+	assessments: Type.Array(Type.Object({
+		id: Type.String({ minLength: 1, description: "An assessment id from the list" }),
+		conditions: conditionsSchema,
+		skillDepths: Type.Array(Type.Object({ skill: Type.String({ minLength: 1 }), ...depthSchema.properties })),
+	})),
 });
 
 type WeightsInput = Static<typeof weightsSchema>;
@@ -45,32 +75,85 @@ export interface WeighedCourse {
 	summary: string;
 	/** The number of past exams the pass found and used (core/exam-plan.ts examReadiness); absent when the pass did not say. */
 	pastExams?: number;
-	weights: Array<{ skill: string; weight: SkillWeightValue; reason: string }>;
+	weights: Array<{ skill: string; weight: SkillWeightValue; reason: string; depth: Static<typeof depthSchema> }>;
+	conditions: Static<typeof conditionsSchema>;
+	assessments: WeightsInput["assessments"];
 }
 
-function fillWeights(input: WeightsInput): WeighedCourse {
+function fillConditions(conditions: Static<typeof conditionsSchema>): Static<typeof conditionsSchema> {
+	const lines = (list: string[], max: number) => [...new Set(list.map((value) => cleanLine(value, max)).filter(Boolean))];
+	const { open, mc, other } = conditions.format;
 	return {
-		summary: input.summary.trim(),
-		...(sanitizePastExams(input.pastExams) !== undefined ? { pastExams: sanitizePastExams(input.pastExams) } : {}),
-		weights: input.weights.flatMap((w) => {
-			const weight = parseWeightValue(w.weight);
-			return weight === null ? [] : [{ skill: w.skill.trim(), weight, reason: w.reason.trim() }];
-		}),
+		...(conditions.aids ? { aids: lines(conditions.aids, 120) } : {}),
+		...(conditions.givenFormulas ? { givenFormulas: lines(conditions.givenFormulas, 300) } : {}),
+		...(conditions.minutes !== undefined ? { minutes: conditions.minutes } : {}),
+		...(conditions.showWork !== undefined ? { showWork: conditions.showWork } : {}),
+		format: { open, mc, ...(other !== undefined ? { other } : {}) },
+		source: conditions.source,
+		reason: cleanLine(conditions.reason, NOTE_MAX),
 	};
 }
 
-/** The submit check: every listed skill exactly once, nothing else. Null = fine. */
-export function weightsProblems(value: WeighedCourse, skillIds: readonly string[]): string[] {
-	const listed = new Set(skillIds);
-	const seen = new Set<string>();
+function fillDepth({ depth, source, reason }: Static<typeof depthSchema>): Static<typeof depthSchema> {
+	return { depth, source, reason: cleanLine(reason, NOTE_MAX) };
+}
+
+function fillWeights(input: WeightsInput): WeighedCourse {
+	const pastExams = sanitizePastExams(input.pastExams);
+	return {
+		summary: input.summary.trim(),
+		...(pastExams !== undefined ? { pastExams } : {}),
+		weights: input.weights.flatMap((w) => {
+			const weight = parseWeightValue(w.weight);
+			return weight === null ? [] : [{ skill: w.skill.trim(), weight, reason: cleanLine(w.reason, NOTE_MAX), depth: fillDepth(w.depth) }];
+		}),
+		conditions: fillConditions(input.conditions),
+		assessments: input.assessments.map((a) => ({
+			id: a.id.trim(),
+			conditions: fillConditions(a.conditions),
+			skillDepths: a.skillDepths.map((d) => ({ skill: d.skill.trim(), ...fillDepth(d) })),
+		})),
+	};
+}
+
+function idProblems(ids: readonly string[], listed: ReadonlySet<string>, kind: string, required: boolean): string[] {
 	const problems: string[] = [];
-	for (const w of value.weights) {
-		if (!listed.has(w.skill)) problems.push(`"${w.skill}" is not a listed skill id`);
-		else if (seen.has(w.skill)) problems.push(`"${w.skill}" has more than one entry`);
-		seen.add(w.skill);
+	const seen = new Set<string>();
+	for (const id of ids) {
+		if (!listed.has(id)) problems.push(`"${id}" is not a listed ${kind} id`);
+		else if (seen.has(id)) problems.push(`"${id}" has more than one entry`);
+		seen.add(id);
 	}
-	const missing = skillIds.filter((id) => !seen.has(id));
-	if (missing.length > 0) problems.push(`no entry for ${missing.map((id) => `"${id}"`).join(", ")}`);
+	if (required) {
+		const missing = [...listed].filter((id) => !seen.has(id));
+		if (missing.length > 0) problems.push(`no entry for ${missing.map((id) => `"${id}"`).join(", ")}`);
+	}
+	return problems;
+}
+
+export function weightsProblems(value: WeighedCourse, skillIds: readonly string[], assessmentIds: readonly string[] = []): string[] {
+	const skills = new Set(skillIds);
+	const problems = [
+		...idProblems(value.weights.map((w) => w.skill), skills, "skill", true),
+		...idProblems(value.assessments.map((a) => a.id), new Set(assessmentIds), "assessment", true),
+	];
+	if (!value.summary) problems.push("summary needs text");
+	for (const { skill, depth } of value.weights) {
+		if (!depth.reason) problems.push(`"${skill}" needs a depth reason`);
+	}
+	const checkConditions = (name: string, conditions: WeighedCourse["conditions"]) => {
+		const { open, mc, other = 0 } = conditions.format;
+		if (Math.abs(open + mc + other - 1) > 1e-6) problems.push(`${name}: format shares must sum to 1`);
+		if (!conditions.reason) problems.push(`${name}: conditions need a reason`);
+	};
+	checkConditions("class conditions", value.conditions);
+	for (const a of value.assessments) {
+		checkConditions(a.id, a.conditions);
+		problems.push(...idProblems(a.skillDepths.map((d) => d.skill), skills, "skill", false).map((p) => `${a.id}: ${p}`));
+		for (const { skill, reason } of a.skillDepths) {
+			if (!reason) problems.push(`${a.id}: "${skill}" needs a depth reason`);
+		}
+	}
 	return problems;
 }
 
@@ -79,6 +162,10 @@ export interface ExamWeigherInput {
 	/** The material profiles block (core/materials.ts materialBlock, wrapped as in the planner). */
 	materialsSection: string;
 	skills: ReadonlyArray<{ id: string; name: string; statement: string }>;
+	assessments: ReadonlyArray<Pick<Assessment, "id" | "title" | "kind" | "date" | "topics" | "skillIds" | "allSkills" | "cite">>;
+	/** The old single exam date uses the class-wide result. */
+	legacyExamDate?: string;
+	material?: ClassMaterial;
 	language: LessonLanguage;
 }
 
@@ -100,6 +187,12 @@ export function weigherPrompt(input: ExamWeigherInput): string {
 		"",
 		"The course's skills (id :: name — statement):",
 		...input.skills.map((s) => `- ${s.id} :: ${s.name} — ${s.statement}`),
+		"",
+		`Fallback depth: ${defaultDepth(input.material)}. Fallback format: open ${DEFAULT_FORMAT.open}, mc ${DEFAULT_FORMAT.mc}.`,
+		...(input.legacyExamDate ? [`Class exam date: ${input.legacyExamDate}. Use the class-wide conditions for this exam.`] : []),
+		"",
+		"The class's assessments (use these exact ids):",
+		...input.assessments.map((a) => `- ${a.id} :: ${a.title} (${a.kind}${a.date ? `, ${a.date}` : ""}); scope: ${a.allSkills ? "all skills" : a.skillIds.join(", ") || "unmapped"}${a.topics ? `; topics: ${a.topics}` : ""}${a.cite ? `; source: ${a.cite}` : ""}`),
 	].join("\n");
 }
 
@@ -110,7 +203,7 @@ export async function weighCourse(input: ExamWeigherInput, deps: ExamWeigherDeps
 		role: "coursePlanner",
 		chatId: deps.courseId,
 		toolName: "submit_weights",
-		toolDescription: "Submit the exam weight (0-3) of every listed skill, with a one-line reason each.",
+		toolDescription: "Submit exam weights and required depths for every listed skill, and the conditions for the class and each listed assessment.",
 		parameters: weightsSchema,
 		fill: fillWeights,
 		systemPrompt: withLanguageDirective(INSTRUCTIONS, input.language, "course"),
@@ -134,8 +227,8 @@ export async function weighCourse(input: ExamWeigherInput, deps: ExamWeigherDeps
 		extraTools: deps.tools,
 		maxTurns: 20,
 		validate: (value) => {
-			const problems = weightsProblems(value, ids);
-			return problems.length > 0 ? `Fix the weights and submit again:\n- ${problems.join("\n- ")}` : null;
+			const problems = weightsProblems(value, ids, input.assessments.map((a) => a.id));
+			return problems.length > 0 ? `Fix the exam profile and submit again:\n- ${problems.join("\n- ")}` : null;
 		},
 	});
 }

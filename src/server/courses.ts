@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
 import type {
@@ -76,6 +77,7 @@ import {
 } from "../core/mastery.ts";
 import { DEFAULT_LESSON_LANGUAGE, type LessonLanguage } from "../core/language.ts";
 import { materialBlock } from "../core/materials.ts";
+import type { SkillDepths } from "../core/depth.ts";
 import { concludedProblemsOf, missesForSession, openMisses, recentSolvedForSession, type ConcludedProblem, type MissedProblem } from "../core/missed-problems.ts";
 import type { PlacementSkillInfo } from "../core/placement-frontier.ts";
 import { classSessionPace, normalizePaceNote, type Pace } from "../core/pace.ts";
@@ -83,7 +85,7 @@ import { resolveRoleSpec } from "../core/settings-resolution.ts";
 import { mergeSkillLines } from "../core/skills.ts";
 import { piEngineForSpec } from "../agent/models.ts";
 import { draftCourse } from "../agent/subagents/course-planner.ts";
-import { weighCourse } from "../agent/subagents/exam-weigher.ts";
+import { weighCourse, type ExamWeigherInput, type WeighedCourse } from "../agent/subagents/exam-weigher.ts";
 import { callUsage } from "../agent/subagents/extraction.ts";
 import { materialTools } from "../agent/tools/materials.ts";
 import { plannerGraphTools } from "../agent/tools/planner-graph.ts";
@@ -105,14 +107,14 @@ import {
 	type ConceptIdReader,
 } from "./course-coverage.ts";
 import { stampNewSession, titleFromPrompt } from "./chats.ts";
-import { abortAssessmentFind, allSelfReports, upcomingView } from "./assessments.ts";
+import { abortAssessmentFind, allSelfReports, stampAfter, upcomingView } from "./assessments.ts";
 import { assessmentCovers, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { resolveDepth, type Depth, type ExamConditions, type ResolvedDepth } from "../core/depth.ts";
 import { sanitizeExamConditions, sanitizeSkillDepths } from "../core/depth-data.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
 import { abortLectureLinking, classLectures, lectureLinking, maybeLinkLectures } from "./lectures.ts";
-import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
+import { listMaterials, materialsBeingRead, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { classNotesBirth } from "./class-notes.ts";
 import { focusedFirst, focusedSkills, sanitizeSkillFocus, skippedSkills, withoutSkipped } from "../core/skill-focus.ts";
@@ -694,6 +696,8 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 	if (!found) return null;
 	// class redesign phase 1: a class still holding a pending draft activates it on this open
 	const course = opts.readOnly ? found : ((healed) => (healed.draft ? (autoActivateDraft(courseId) ?? healed) : healed))(healOrphanDraft(found));
+	// after the activation, so a map activated on this open is read by "Read exams" too
+	if (!opts.readOnly) maybeWeighCourse(courseId);
 	const ctx: ReadContext = { ...readContext(), ...(opts.timeZone ? { timeZone: opts.timeZone } : {}) };
 	const p = partitionOf(course, ctx);
 	const learnChats = learnChatsBySkill();
@@ -948,58 +952,151 @@ export function courseWeighing(courseId: string): boolean {
 	return weighRuns().has(courseId);
 }
 
-/** Start the "Weigh by exams" pass. Returns at once; the run writes the weights on the record and announces it. */
+/** Start the "Read exams" pass on demand, even if the last pass used the same files. */
 export function startCourseWeighing(courseId: string): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	if (course.skills.length === 0) return { ok: false, status: 400, error: "Approve the skill map first" };
 	if (weighRuns().has(courseId)) return { ok: false, status: 409, error: "The skills are already being weighed" };
 	if (listMaterials(courseId).length === 0) return { ok: false, status: 400, error: "Add the curriculum first (past exams count most)" };
+	return { ok: true, value: launchWeigh(course) };
+}
+
+/** Tests inject the engine while using the normal submit loop and course writer. */
+let weighEngine = piEngineForSpec;
+export function setWeighEngineForTests(factory: typeof piEngineForSpec | null): void {
+	weighEngine = factory ?? piEngineForSpec;
+}
+
+function weighInput(course: CourseRecord, materials: ReturnType<typeof listMaterials>) {
+	const known = new Map(mergeSkillLines(stores.skillStore.readSkillLines()).map((skill) => [skill.id, skill]));
+	const skills = [...new Set(course.skills)].sort().flatMap((id) => {
+		const skill = known.get(id);
+		return skill ? [{ id, name: skill.name, statement: skill.statement }] : [];
+	});
+	const knownAssessments = courseAssessments(course);
+	const assessments = knownAssessments.filter((a) => !a.legacy).map(({ id, title, kind, date, topics, skillIds, allSkills, cite }) => ({
+		id, title, kind, date, topics, skillIds: [...skillIds].sort(), allSkills, cite,
+	})).sort((a, b) => a.id.localeCompare(b.id));
+	const files = [...materials].sort((a, b) => a.id.localeCompare(b.id));
+	const input: Omit<ExamWeigherInput, "materialsSection"> = {
+		title: course.title,
+		skills, assessments, language: courseLanguage(course), material: course.material,
+		legacyExamDate: knownAssessments.find((a) => a.legacy)?.date,
+	};
+	// The legacy exam date has no editable assessment entry. Its sessions use the class defaults.
+	// Exclude device paths, assessment revisions and learner/model overlays, which are outputs of this pass.
+	const key = createHash("sha256").update(JSON.stringify({
+		skills, assessments, language: input.language, material: input.material, legacyExamDate: input.legacyExamDate,
+		files: files.map(({ id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls }) => ({
+			id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls,
+		})),
+	})).digest("hex");
+	return { input, key, files };
+}
+
+/** Check after activation, after materials settle, or when the class page picks up changes from sync. */
+export function maybeWeighCourse(courseId: string): void {
+	const course = stores.courseStore.getCourse(courseId);
+	if (!course || course.status !== "active" || course.skills.length === 0 || courseWeighing(courseId)) return;
+	if (!resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings())) return;
+	const materials = listMaterials(courseId);
+	if (materials.length === 0 || materialsBeingRead(courseId, materials)) return;
+	const canReadSource = materials.some((m) => {
+		if ((m.kind === "pdf" || m.kind === "image") && fs.existsSync(stores.materialStore.auxPath(courseId, m.id, "content.md"))) return true;
+		return m.kind !== "image" && !m.originalElsewhere;
+	});
+	if (!canReadSource) return;
+	const snapshot = weighInput(course, materials);
+	if (snapshot.input.skills.length > 0 && snapshot.key !== course.weightsKey) launchWeigh(course, snapshot);
+}
+
+function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInput>): CourseRecord {
+	const courseId = course.id;
 	const controller = new AbortController();
 	weighRuns().set(courseId, controller);
 	const updated = stores.courseStore.updateCourse(courseId, { weightsError: undefined })!;
-	void runWeigh(courseId, controller).finally(() => weighRuns().delete(courseId));
-	return { ok: true, value: updated };
+	void runWeigh(courseId, controller, snapshot)
+		.finally(() => weighRuns().delete(courseId))
+		.then((stale) => { if (stale) maybeWeighCourse(courseId); })
+		.catch((error: unknown) => console.error(`[course ${courseId}] could not settle the exam read:`, error));
+	return updated;
 }
 
-async function runWeigh(courseId: string, controller: AbortController): Promise<void> {
-	const settle = (patch: Partial<CourseRecord>) => {
-		if (stores.courseStore.getCourse(courseId)) stores.courseStore.updateCourse(courseId, patch);
+type WeighedDepthEntry = WeighedCourse["assessments"][number]["skillDepths"][number];
+
+function mergeWeighedDepths(held: SkillDepths | undefined, depths: readonly WeighedDepthEntry[], skillIds: readonly string[], updatedAt: string): SkillDepths | undefined {
+	const allowed = new Set(skillIds);
+	const kept = Object.entries(held ?? {}).filter(([id, d]) => allowed.has(id) && d?.source === "learner");
+	const keptIds = new Set(kept.map(([id]) => id));
+	for (const { skill, ...depth } of depths) {
+		if (!keptIds.has(skill) && allowed.has(skill)) kept.push([skill, { ...depth, updatedAt }]);
+	}
+	return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
+/** Returns true when the input changed while this run was reading it. */
+async function runWeigh(courseId: string, controller: AbortController, snapshot?: ReturnType<typeof weighInput>): Promise<boolean> {
+	const automatic = snapshot !== undefined;
+	const inputChanged = (course: CourseRecord) => {
+		const materials = listMaterials(courseId);
+		return (automatic && materialsBeingRead(courseId, materials)) || weighInput(course, materials).key !== snapshot?.key;
 	};
 	try {
-		await waitForMaterials(courseId);
+		if (!snapshot) await waitForMaterials(courseId);
 		const course = stores.courseStore.getCourse(courseId);
-		if (!course || controller.signal.aborted) return;
+		if (!course || controller.signal.aborted) return false;
 		const spec = resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings());
 		if (!spec) {
-			settle({ weightsError: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
-			return;
+			stores.courseStore.updateCourse(courseId, { weightsError: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
+			return false;
 		}
-		const materials = listMaterials(courseId);
-		const materialsSection = `<curriculum>\n${materials.map((m) => materialBlock(m, stores.materialStore.filePath(courseId, m))).join("\n\n")}\n</curriculum>`;
-		const ctx = readContext();
-		const skills = course.skills
-			.map((id) => ctx.skills.get(id))
-			.filter((s): s is Skill => s !== undefined)
-			.map((s) => ({ id: s.id, name: s.name, statement: s.statement }));
-		const result = await weighCourse(
-			{ title: course.title, materialsSection, skills, language: courseLanguage(course) },
-			{
-				engine: piEngineForSpec(spec),
-				signal: controller.signal,
-				tools: materialTools({ chatId: courseId, store: stores.materialStore }),
-				onStep: () => {},
-				courseId,
-			},
-		);
+		snapshot ??= weighInput(course, listMaterials(courseId));
+		const materialsSection = `<curriculum>\n${snapshot.files.map((m) => materialBlock(m, stores.materialStore.filePath(courseId, m))).join("\n\n")}\n</curriculum>`;
+		const result = await weighCourse({ ...snapshot.input, materialsSection }, {
+			engine: weighEngine(spec),
+			signal: controller.signal,
+			tools: materialTools({ chatId: courseId, store: stores.materialStore }),
+			onStep: () => {},
+			courseId,
+		});
 		const fresh = stores.courseStore.getCourse(courseId);
-		if (!fresh) return; // deleted mid-run
-		// a hand edit made while the pass ran (or before it) stays: the pass only fills in the model's weights
-		const merged = mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills);
-		settle({ skillWeights: merged, weightsSummary: result.summary, weightsAt: new Date().toISOString(), pastExams: result.pastExams, weightsError: undefined });
+		if (!fresh || controller.signal.aborted) return false;
+		if (inputChanged(fresh)) return true;
+
+		const updatedAt = new Date().toISOString();
+		const profiles = new Map(result.assessments.map((a) => [a.id, a]));
+		const assessments = Array.isArray(fresh.assessments) ? fresh.assessments.map((a) => {
+			if (!a || isTombstone(a)) return a;
+			const profile = profiles.get(a.id);
+			if (!profile) return a;
+			const stamp = stampAfter(a.updatedAt);
+			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, fresh.skills, stamp);
+			const conditions = a.conditions?.source === "learner" ? a.conditions : { ...profile.conditions, updatedAt: stamp };
+			if (conditions === a.conditions && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
+			return { ...a, skillDepths, conditions, updatedAt: stamp };
+		}) : undefined;
+		stores.courseStore.updateCourse(courseId, {
+			skillWeights: mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills),
+			skillDepths: mergeWeighedDepths(fresh.skillDepths, result.weights.map(({ skill, depth }) => ({ skill, ...depth })), fresh.skills, updatedAt),
+			examConditions: fresh.examConditions?.source === "learner" ? fresh.examConditions : { ...result.conditions, updatedAt },
+			...(assessments ? { assessments } : {}),
+			weightsSummary: result.summary,
+			weightsAt: updatedAt,
+			pastExams: result.pastExams,
+			weightsKey: snapshot.key,
+			weightsError: undefined,
+		});
+		return false;
 	} catch (err) {
-		if (controller.signal.aborted) return;
-		settle({ weightsError: err instanceof Error ? err.message : String(err) });
+		const fresh = stores.courseStore.getCourse(courseId);
+		if (!fresh || controller.signal.aborted) return false;
+		if (snapshot && inputChanged(fresh)) return true;
+		stores.courseStore.updateCourse(courseId, {
+			...(snapshot ? { weightsKey: snapshot.key } : {}),
+			weightsError: err instanceof Error ? err.message : String(err),
+		});
+		return false;
 	}
 }
 
@@ -1238,6 +1335,7 @@ export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolea
 	const updated = stores.courseStore.updateCourse(courseId, { skills: skillIds, draft: undefined, status: "active", error: undefined, skillCites: Object.keys(skillCites).length > 0 ? skillCites : undefined, ...(coverage ? { coverage } : {}) })!;
 	// WP9: place the new map's skills in the lectures (in the background; it never blocks anything)
 	maybeLinkLectures(courseId);
+	maybeWeighCourse(courseId);
 	return { ok: true, value: updated };
 }
 

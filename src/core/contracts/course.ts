@@ -212,8 +212,8 @@ export interface CourseRecord {
 	/** The exam date, "YYYY-MM-DD" (fork addition, 2026-11-13, core/exam-plan.ts): the course page counts down to it and
 	 *  says whether the recent pace gets through the remaining skills. */
 	examDate?: string;
-	/** How much the course's exams use each skill (0-3), from a "Weigh by exams" pass or the learner's own edit.
-	 *  Absent skill = weight 1. Moves with the next four fields as one unit in a sync. */
+	/** How much the course's exams use each skill (0-3), from a "Read exams" pass or the learner's own edit.
+	 *  Absent skill = weight 1. Moves with the other weighing fields as one unit in a sync. */
 	skillWeights?: SkillWeights;
 	/** The weighing pass's own summary (it says when it found no past exams). */
 	weightsSummary?: string;
@@ -224,6 +224,8 @@ export interface CourseRecord {
 	pastExams?: number;
 	/** Why the last weighing pass failed. */
 	weightsError?: string;
+	/** Fingerprint of the input the last exam read attempted, so automatic reads only run on new evidence. */
+	weightsKey?: string;
 	/** Why the last drafting run failed. */
 	error?: string;
 	/** Append-only planner usage log. */

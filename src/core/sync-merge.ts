@@ -308,7 +308,7 @@ const COURSE_UNIT = ["status", "skills", "draft", "error", "coverage", "coverage
 /** WP9: the "link skills to lectures" step's state moves together. */
 const COURSE_LINK_UNIT = ["lecturesLinkError", "lecturesLinkedAt", "lecturesLinkedKey"] as const;
 /** The weighing pass's fields move together too (fork addition, 2026-11-13): weights, its summary, when and why it failed. */
-const COURSE_WEIGHTS_UNIT = ["skillWeights", "weightsSummary", "weightsAt", "pastExams", "weightsError"] as const;
+const COURSE_WEIGHTS_UNIT = ["skillWeights", "weightsSummary", "weightsAt", "pastExams", "weightsError", "weightsKey"] as const;
 /** The "Find quizzes and exams" pass's pending proposal and its state (WP8). */
 const COURSE_PROPOSAL_UNIT = ["assessmentProposal", "assessmentsError", "assessmentsScannedAt"] as const;
 
