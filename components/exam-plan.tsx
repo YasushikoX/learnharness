@@ -14,7 +14,7 @@ import type { CourseStandingView } from "@/src/core";
 
 /**
  * The exam plan on the course page (owner, 2026-11-13 — core/exam-plan.ts): today's list and the exam card (the
- * countdown, the forecast, "Weigh by exams"), the exam's settings, plus the weight chip and the hand-edit control a
+ * countdown, the forecast, "Read exams"), the exam's settings, plus the weight chip and the hand-edit control a
  * skill row shows.
  */
 
@@ -160,7 +160,7 @@ function ReadinessStrip({ readiness, basis }: { readiness: Readiness; basis?: st
 	);
 }
 
-/** The exam date's PATCH and the Weigh by exams POST, shared by the card and the settings. */
+/** The exam date's PATCH and the Read exams POST, shared by the card and the settings. */
 export function useExamActions(courseId: string, onChanged: () => void) {
 	const [error, setError] = useState<string | null>(null);
 	const [starting, setStarting] = useState(false);
@@ -233,7 +233,7 @@ export interface ExamPlanSectionProps {
  * together, each with its own button so a bulk session starts without opening a row; it is left out when there is
  * nothing to do. The exam card shows the countdown, the skills left and the forecast. With
  * no exam date it holds the date field; with an exam date the field and Clear sit in the course settings. Before the
- * course is weighed the card holds "Weigh by exams"; afterwards it says so in one line and "Weigh again" is a setting.
+ * course is weighed the card holds "Read exams"; afterwards it says so in one line and "Read exams again" is a setting.
  */
 export function ExamPlanSection(props: ExamPlanSectionProps) {
 	const { courseId, plan, names, weightOf, nextUp, learningCount, examDate, readiness, hasWeights, weightsError, weighing, canWeigh, busy, onStart, onRetest, onChanged, afterNextUp, standing } = props;
@@ -391,15 +391,15 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 						{/* a re-weigh runs and reports at its own button in the side panel (UI round 8): here the last good
 						    estimate stays, said as such */}
 						{hasWeights && <p data-testid="course-weights-summary">{weighing ? "Skills weighed by exam importance (the last weighing; a new one is running)." : "Skills weighed by exam importance."}</p>}
-						{!hasWeights && !weighing && !starting && !readiness && <p data-testid="course-exam-readiness-prompt">Weigh by exams to get a readiness score.</p>}
+						{!hasWeights && !weighing && !starting && !readiness && <p data-testid="course-exam-readiness-prompt">Read exams to get a readiness score.</p>}
 					</div>
 					{!hasWeights && (
 						<button type="button" className={cn(BTN, "w-fit")} disabled={!canWeigh || weighing || starting || busy} aria-busy={weighing || starting} data-testid={weighing || starting ? "course-weighing" : "course-weigh-button"} onClick={() => void weigh()}>
 							{(weighing || starting) && <Loader2Icon className="animate-spin" aria-hidden />}
-							{weighing || starting ? "Reading the exams…" : "Weigh by exams"}
+							{weighing || starting ? "Reading the exams…" : "Read exams"}
 						</button>
 					)}
-					{!hasWeights && weightsError && !weighing && <ErrorNotice error={weightsError} what="Couldn't weigh the exams." onRetry={canWeigh && !busy ? () => void weigh() : undefined} testid="course-weights-error" />}
+						{!hasWeights && weightsError && !weighing && <ErrorNotice error={weightsError} what="Couldn't read the exams." onRetry={canWeigh && !busy ? () => void weigh() : undefined} testid="course-weights-error" />}
 					{error && <ErrorNotice error={error} testid="course-exam-error" />}
 				</div>
 			</div>
@@ -409,8 +409,7 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 
 /**
  * The exam's settings, in the class side panel (UI class page, 2026-11-25; before, in the Course settings card): the date with Clear once one is set (before that the exam
- * card holds the field), and "Weigh again" once the course is weighed (before that the exam card holds "Weigh by
- * exams"), with what the weighing found.
+ * card holds the field), and "Read exams again" once the course is weighed, with what the weighing found.
  */
 export function ExamSettings(props: Pick<ExamPlanSectionProps, "courseId" | "examDate" | "hasWeights" | "weighing" | "canWeigh" | "busy" | "onChanged" | "weightsError"> & { weightsSummary?: string; weightsAt?: string }) {
 	const { courseId, examDate, hasWeights, weighing, canWeigh, busy, onChanged, weightsSummary, weightsAt, weightsError } = props;
@@ -435,7 +434,7 @@ export function ExamSettings(props: Pick<ExamPlanSectionProps, "courseId" | "exa
 			}
 			note={
 				hasWeights && weightsError && !running ? (
-					<ErrorNotice error={weightsError} what="Couldn't weigh the exams." onRetry={canWeigh && !busy ? () => void weigh() : undefined} testid="course-weights-error" />
+					<ErrorNotice error={weightsError} what="Couldn't read the exams." onRetry={canWeigh && !busy ? () => void weigh() : undefined} testid="course-weights-error" />
 				) : error ? (
 					<ErrorNotice error={error} testid="course-exam-settings-error" />
 				) : undefined
@@ -459,7 +458,7 @@ export function ExamSettings(props: Pick<ExamPlanSectionProps, "courseId" | "exa
 			{hasWeights && (
 				<button type="button" className={SETTING_BTN} disabled={!canWeigh || running || busy} aria-busy={running} data-testid={running ? "course-weighing" : "course-weigh-button"} onClick={() => void weigh()}>
 					{running && <Loader2Icon className="animate-spin" aria-hidden />}
-					{running ? "Weighing…" : "Weigh again"}
+					{running ? "Reading the exams…" : "Read exams again"}
 				</button>
 			)}
 		</CourseSettingRow>
