@@ -430,7 +430,7 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 		},
 		redraft: (instruction) => {
 			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page
-			const out = startCourseDraft(courseId, `The learner asked (in Short question): ${instruction}`);
+			const out = startCourseDraft(courseId, undefined, { request: instruction });
 			return out.ok ? { ok: true } : { ok: false, error: out.error };
 		},
 	};

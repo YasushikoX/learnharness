@@ -970,21 +970,25 @@ function healOrphanDraft(course: CourseRecord): CourseRecord {
 
 /** Start drafting (or re-drafting with the owner's feedback). Returns at
  *  once; the run parks its draft on the record and announces it. */
-export function startCourseDraft(courseId: string, feedback?: string): Result<CourseRecord> {
+/** `opts.request` (WP11): the learner's words from Short question ("I want to learn Fourier series too"). With a draft
+ *  waiting it is a change request on that draft; without one, the planner re-plans the approved map with it. The result is
+ *  the usual proposal under "Skill map", waiting for approval. */
+export function startCourseDraft(courseId: string, feedback?: string, opts: { request?: string } = {}): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	if (draftRuns().has(courseId)) return { ok: false, status: 409, error: "The skill map is already being drafted" };
 	if (listMaterials(courseId).length === 0) return { ok: false, status: 400, error: "Add the curriculum first (PDFs, notes or links)" };
-	const changeRequest = feedback?.trim();
+	const request = opts.request?.trim().slice(0, 1000) || undefined;
+	const changeRequest = feedback?.trim() || (request && course.draft ? request : undefined);
 	if (changeRequest && !course.draft) return { ok: false, status: 400, error: "There is no draft to change — draft the skill map first" };
 	const controller = new AbortController();
 	draftRuns().set(courseId, controller);
 	const updated = stores.courseStore.updateCourse(courseId, { status: "drafting", error: undefined })!;
-	void runDraft(courseId, changeRequest || undefined, controller).finally(() => draftRuns().delete(courseId));
+	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request).finally(() => draftRuns().delete(courseId));
 	return { ok: true, value: updated };
 }
 
-async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController): Promise<void> {
+async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string): Promise<void> {
 	const startedAt = Date.now();
 	const steps: ReturnType<typeof callUsage>[] = [];
 	let model = "unknown";
@@ -1026,6 +1030,8 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 				materials: materials.map((m) => ({ id: m.id, name: m.name })),
 				materialsSection,
 				...(feedback && course.draft ? { previous: { draft: course.draft, feedback } } : {}),
+				// WP11: the learner's request from Short question, on a class with no draft waiting
+				...(request ? { request } : {}),
 				...(approved.length > 0 ? { approved } : {}),
 				language: courseLanguage(course),
 				// the class glossary (WP5): the planner maps its core terms when it has any
@@ -1060,7 +1066,7 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 		const draft: CourseDraft = {
 			createdAt: new Date().toISOString(),
 			summary: result.summary,
-			...(feedback ? { feedback } : {}),
+			...(feedback || request ? { feedback: feedback ?? request } : {}),
 			skills: result.skills,
 			...(coverage ? { coverage } : {}),
 		};

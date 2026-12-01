@@ -145,6 +145,9 @@ export interface CoursePlannerInput {
 	previous?: { draft: CourseDraft; feedback: string };
 	/** The approved skill set's names (a re-plan of an active course). */
 	approved?: ReadonlyArray<{ id: string; name: string; statement: string }>;
+	/** WP11: what the learner asked for in Short question ("I want to learn Fourier series too"), on a class with no draft
+	 *  waiting (a waiting draft takes it as `previous.feedback`). */
+	request?: string;
 	/** The language the map is written in (the course's). */
 	language: LessonLanguage;
 	/** The class glossary (WP5): when it has core entries, the planner maps them and the draft carries the proposal. */
@@ -182,6 +185,12 @@ export function plannerPrompt(input: CoursePlannerInput): string {
 			"",
 			`The learner asked for these changes: ${input.previous.feedback}`,
 			"Submit a full revised draft that makes them.",
+		);
+	} else if (input.request) {
+		parts.push(
+			"",
+			`The learner asked for this: ${input.request}`,
+			"Submit a full draft that keeps the approved skills that still fit (reuse their ids) and covers what they asked for, with its prerequisites.",
 		);
 	}
 	return parts.join("\n");
