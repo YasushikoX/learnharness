@@ -357,10 +357,12 @@ export interface ChatSettings {
     paceNote?: string;
     difficulty?: Difficulty;
     learnerProfile?: string;
+    classNotes?: string;
+    classNotesSeen?: KnownClassNotes;
 }
 ```
 
-**Related types:** [Difficulty](difficulty.md#difficulty), [LessonLanguage](language.md#lessonlanguage), [Pace](pace.md#pace).
+**Related types:** [Difficulty](difficulty.md#difficulty), [KnownClassNotes](class-notes.md#knownclassnotes), [LessonLanguage](language.md#lessonlanguage), [Pace](pace.md#pace).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -373,6 +375,8 @@ export interface ChatSettings {
 - [paceNote](#chatsettings-pacenote)
 - [difficulty](#chatsettings-difficulty)
 - [learnerProfile](#chatsettings-learnerprofile)
+- [classNotes](#chatsettings-classnotes)
+- [classNotesSeen](#chatsettings-classnotesseen)
 
 ### ChatSettings model
 
@@ -453,6 +457,24 @@ Absent = no profile (an empty one, an older session, a placement test).
 
 ```ts
 learnerProfile?: string;
+```
+
+### ChatSettings classNotes
+
+WP11: the class's `<class-notes>` block (core/class-notes.ts classNotesSection), FROZEN at birth like the learner
+profile; what changes later reaches the session as a hidden transcript note. Server-owned. Absent = none.
+
+```ts
+classNotes?: string;
+```
+
+### ChatSettings classNotesSeen
+
+WP11: what that block holds (ids, stamps, texts, the material kind): the baseline the later changes are read
+against. Server-owned.
+
+```ts
+classNotesSeen?: KnownClassNotes;
 ```
 
 ## ChatSummary
