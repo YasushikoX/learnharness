@@ -10,7 +10,7 @@ import { InlineConfirm } from "@/components/ui/inline-confirm";
 import { shortRows, ShortList } from "@/components/ui/short-list";
 import { formDirty, useUnsavedGuard } from "@/components/use-unsaved-guard";
 import { ThinSelect } from "@/components/settings/controls";
-import { ASSESSMENT_KINDS, conditionsRowText, FORMAT_CHOICES, formatShares, dayLabel, daysUntil, KIND_LABELS, relativeDays, shortDate, type Assessment, type AssessmentKind, type AssessmentProposal, type ExamConditions, type ProposedAssessment, type ProposedLecture, type UpcomingView } from "@/src/core";
+import { ASSESSMENT_KINDS, conditionsRowText, FORMAT_CHOICES, dayLabel, daysUntil, KIND_LABELS, relativeDays, shortDate, type Assessment, type AssessmentKind, type AssessmentProposal, type ExamConditions, type ProposedAssessment, type ProposedLecture, type UpcomingView } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 /**
@@ -113,7 +113,7 @@ const EMPTY: FormValue = { kind: "quiz", title: "", date: "", topics: "", skillI
 export function condFormOf(c: ExamConditions | undefined): CondForm {
 	if (!c) return NO_COND;
 	const same = c.format ? FORMAT_CHOICES.find((f) => Math.abs(f.mix.open - c.format!.open) < 0.005 && Math.abs(f.mix.mc - c.format!.mc) < 0.005 && !c.format!.other) : undefined;
-	return { format: c.format ? (same?.id ?? "keep") : "", aids: (c.aids ?? []).join(", "), givenFormulas: (c.givenFormulas ?? []).join(", "), minutes: c.minutes ? String(c.minutes) : "", showWork: c.showWork === true, keepText: c.format ? formatShares(c.format) : "" };
+	return { format: c.format ? (same?.id ?? "keep") : "", aids: (c.aids ?? []).join(", "), givenFormulas: (c.givenFormulas ?? []).join(", "), minutes: c.minutes ? String(c.minutes) : "", showWork: c.showWork === true, keepText: c.format ? `${Math.round(c.format.open * 100)}% open` : "" };
 }
 
 const splitList = (text: string): string[] => text.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
@@ -232,7 +232,7 @@ function AssessmentForm({
 				<div className="text-meta font-medium text-muted-foreground" aria-hidden>
 					How it is sat
 				</div>
-				<div className="grid grid-cols-2 gap-2">
+				<div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
 					<Field label="Questions">
 						<ThinSelect value={cond.format} onChange={(f) => setCond({ format: f })} ariaLabel="Question format" className="w-full" testid={`${testid}-format`}>
 							<option value="">Not set</option>

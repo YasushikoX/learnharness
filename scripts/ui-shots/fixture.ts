@@ -60,7 +60,7 @@ authStore.setAuthVar("ANTHROPIC_API_KEY", "synthetic-ui-screenshot-fixture-key")
 const weight = (w: SkillWeightValue) => ({ w, by: "model" as const });
 // WP8: Quiz 3 (said in Short question), the old exam date read as "Exam", an undated lab report, one self-report, and a
 // pending syllabus proposal, so the Upcoming list, its proposal and the Ask cards all show
-const { quiz3, calvinReport, dayIso, classPosition } = stampClassFacts(day);
+const { quiz3, calvinReport, dayIso, classPosition, lightDepth } = stampClassFacts(day);
 const courses: CourseRecord[] = [
 	{
 		id: ids.biology, title: "AP Biology: Cellular Energetics", createdAt, updatedAt, status: "active",
@@ -76,9 +76,20 @@ const courses: CourseRecord[] = [
 		coverage: { updatedAt, items: coverageItems, links: [] },
 		assessments: [
 			quiz3,
-			{ id: "as_ui_lab", kind: "assignment", title: "Lab report: yeast fermentation", topics: "CO₂ output at three temperatures", skillIds: ["sk_ferment"], source: "manual", updatedAt },
+			{ id: "as_ui_lab", kind: "assignment", title: "Lab report: yeast fermentation", topics: "CO₂ output at three temperatures", skillIds: ["sk_ferment"], source: "manual", updatedAt,
+				// class redesign phase 1 (S5): conditions read from the files, still a guess
+				conditions: { aids: ["calculator"], minutes: 45, showWork: true, format: { open: 0.7, mc: 0.3 }, source: "estimated" as const, updatedAt } },
 		],
 		selfReports: [calvinReport],
+		// class redesign phase 1 (S5): depths estimated / from the exams / the learner's own (light reactions: the Ask card
+		// above wrote it), and the class-wide exam conditions
+		skillDepths: {
+			sk_atp: { depth: "recall" as const, source: "exams" as const, reason: "Exam 2024 task 1 asks to state what ATP does", updatedAt },
+			sk_glycolysis: { depth: "derive" as const, source: "exams" as const, reason: "Exam 2024 task 3 asks to derive the net ATP yield", updatedAt },
+			sk_citric: { depth: "apply" as const, source: "estimated" as const, updatedAt },
+			sk_light: lightDepth,
+		},
+		examConditions: { aids: ["formula sheet"], minutes: 90, format: { open: 0.85, mc: 0.15 }, source: "exams" as const, updatedAt },
 		assessmentProposal: {
 			createdAt: updatedAt,
 			summary: "Read the course schedule (Unit 3 syllabus).",

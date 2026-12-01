@@ -208,12 +208,37 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(4, "class-skill-map", "Expanded prerequisite map for eight approved AP Biology skills.");
 		await click(testId("map-toggle"));
 
+		// class redesign phase 1 (S5): the depth pill on every skill row, its menu in the detail
+		const toggleSkill = id => page.$eval(`${testId(`skill-${id}`)} > button`, node => node.click());
+		await visible(testId("depth-pill-sk_glycolysis"));
+		await toggleSkill("sk_glycolysis");
+		await visible(testId("depth-editor-sk_glycolysis"));
+		await (await visible(testId("skill-sk_glycolysis"))).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await capture(75, "class-skill-depth", "A skill row with its depth pill (Derive, read from the exams) and its menu open: Needed at, where the depth came from, the exam weight.", { around: [testId("skill-sk_glycolysis")], pad: 64 });
+		await toggleSkill("sk_glycolysis");
+		// a depth the learner set (Short question's card wrote it): the menu offers "Let the exams decide"
+		await page.$eval(testId("course-locked"), node => { node.open = true; });
+		await toggleSkill("sk_light");
+		await visible(testId("depth-editor-sk_light"));
+		await (await visible(testId("skill-sk_light"))).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await capture(81, "class-skill-depth-learner", "A depth the learner set (Recognize): the pill is solid, the menu offers Let the exams decide, the line says Set by you.", { around: [testId("skill-sk_light")], pad: 64 });
+		await toggleSkill("sk_light");
+
 		await visible(testId("course-pace"));
 		await capture(5, "class-panel", "Class side panel: files, skill map, exam, starting point, pace, lecture notes.", testId("class-side-panel"));
 		// WP9: "Where you stand" at the top of Next up, and the lecture timeline in the side panel
 		await capture(61, "class-where-you-stand", "Next up with Where you stand: the class's lecture, what you have learned, the next quiz's readiness, the gap's Start.", testId("course-next-up"));
 		await scroll(testId("lectures"), "center");
 		await capture(62, "class-lectures", "The lecture timeline in the side panel: the class's position marked, skills per lecture.", testId("lectures"));
+		// class redesign phase 1 (S5): how each quiz or exam is sat, and its edit form
+		await scroll(testId("upcoming"), "center");
+		await capture(76, "class-conditions", "Upcoming in the side panel: each quiz or exam with how it is sat (Open response · formula sheet · 30 min; a guess marked est.).", testId("upcoming"));
+		await click(testId("upcoming-item-as_ui_quiz3"));
+		await visible(testId("upcoming-form-as_ui_quiz3-conditions"));
+		await scroll(testId("upcoming-form-as_ui_quiz3-conditions"), "center");
+		await capture(77, "class-conditions-form", "The quiz's edit form with its conditions: question format, minutes, what is allowed, formulas given, show work.", testId("upcoming-form-as_ui_quiz3"));
+		await click(testId("upcoming-form-as_ui_quiz3") + " button[type=button]:not([data-testid])");
+		await page.waitForSelector(testId("upcoming-form-as_ui_quiz3"), { hidden: true });
 		// WP11: how the class is taught: Material and Problem size beside Pace, and the Teaching notes section
 		await scroll(testId("teaching-notes"), "center");
 		await capture(69, "class-teaching-notes", "Teaching notes in the side panel (with Material and Problem size above): source, day and sessions per note.", { around: [testId("class-settings"), testId("teaching-notes")], pad: 12 });
@@ -329,9 +354,14 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		const cards = await page.$$(testId("class-change"));
 		if (cards.length > 0) await cards.at(-1).evaluate(node => node.scrollIntoView({ block: "center" }));
 		await capture(63, "ask-class-cards", "Short question's change cards: a lecture moved, the class position, an exam weight, each with Undo.");
+		// class redesign phase 1 (S5): the depth card and the conditions card Short question wrote, with Undo
+		const depthCards = await page.$$(testId("class-change"));
+		if (depthCards.length > 1) await depthCards.at(-2).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await capture(78, "ask-depth-cards", "Short question's depth card (light reactions: recognize) and the card for how Quiz 3 is sat, each with Undo.");
 		// WP11: the teaching-note card Short question wrote
 		const noteCards = await page.$$(testId("class-change"));
-		if (noteCards.length > 0) await noteCards.at(-1).evaluate(node => node.scrollIntoView({ block: "center" }));
+		// (the two cards after it are the depth and conditions cards of phase 1)
+		if (noteCards.length > 2) await noteCards.at(-3).evaluate(node => node.scrollIntoView({ block: "center" }));
 		await capture(72, "ask-note-card", "Short question saved a teaching note for this class (lessons only), with Undo.");
 		// WP11: Feedback in a practice session: the card in the transcript, the revealed fact, and the popover open
 		await visit(`/chat/${ids.practice}`, testId("practice-dock"));
@@ -495,7 +525,16 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 			await capture(29, "lesson-1024", "Lesson opening at 1024 × 768.");
 			await visit(course, matchesCourse);
 			await capture(30, "class-1024", "Class overview at 1024 × 768.");
+			// class redesign phase 1 (S5): the depth pill and menu at 1024
+			await toggleSkill("sk_glycolysis");
+			await visible(testId("depth-editor-sk_glycolysis"));
+			await (await visible(testId("skill-sk_glycolysis"))).evaluate(node => node.scrollIntoView({ block: "center" }));
+			await capture(79, "class-skill-depth-1024", "A skill row with its depth pill and open menu at 1024 × 768.", { around: [testId("skill-sk_glycolysis")], pad: 24 });
+			await toggleSkill("sk_glycolysis");
 			await click(testId("class-panel-toggle"));
+			// class redesign phase 1 (S5): the conditions in the 1024 sheet
+			await scroll(testId("upcoming"), "center");
+			await capture(80, "class-conditions-1024", "Upcoming with each quiz's conditions in the side panel sheet at 1024 × 768.", testId("upcoming"));
 			// WP11: the Teaching notes section in the 1024 sheet
 			await scroll(testId("teaching-notes"), "center");
 			await capture(73, "class-teaching-notes-1024", "Teaching notes in the side panel sheet at 1024 × 768.");

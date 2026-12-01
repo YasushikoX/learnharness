@@ -293,13 +293,14 @@ describe("assessment conditions through the page's own edit", () => {
 		const est: ExamConditions = { aids: ["calculator"], minutes: 45, format: { open: 0.7, mc: 0.3 }, source: "estimated", updatedAt: T0 };
 		const form = condFormOf(est);
 		assert.deepEqual([form.format, form.aids, form.minutes, form.showWork], ["keep", "calculator", "45", false]);
-		assert.match(form.keepText, /70% open response, 30% multiple choice/);
+		assert.equal(form.keepText, "70% open");
 		const base = { kind: "quiz" as const, title: "Quiz", date: "", topics: "", skillIds: [], allSkills: false };
 		assert.equal("conditions" in bodyOf({ ...base, cond: form, condTouched: false }), false);
 		assert.deepEqual(bodyOf({ ...base, cond: { ...form, minutes: "60" }, condTouched: true }).conditions, { aids: ["calculator"], givenFormulas: null, minutes: 60, showWork: null });
 		assert.equal("format" in condBodyOf({ ...form, minutes: "60" }), false, "keep: the format is not sent");
-		assert.deepEqual(condBodyOf({ ...form, format: "mc" }).format, { open: 0, mc: 1 });
-		assert.equal(condBodyOf({ ...form, format: "" }).format, null, "Not set clears it");
+		const sent = (f: typeof form) => condBodyOf(f) as { format?: unknown };
+		assert.deepEqual(sent({ ...form, format: "mc" }).format, { open: 0, mc: 1 });
+		assert.equal(sent({ ...form, format: "" }).format, null, "Not set clears it");
 		assert.equal("conditions" in bodyOf({ ...base, allSkills: true }), false, "a caller without the form fields still works");
 	});
 
