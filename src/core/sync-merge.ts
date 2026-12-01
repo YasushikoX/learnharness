@@ -29,6 +29,7 @@
 
 import { chatVersionFor } from "./contracts/chat.ts";
 import { mergeEntries } from "./assessments.ts";
+import { mergeExamConditions, mergeSkillDepths } from "./depth-data.ts";
 
 export type Side = "local" | "remote";
 
@@ -387,6 +388,19 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 		if (!Array.isArray(l[key]) && !Array.isArray(r[key])) continue;
 		out[key] = mergeEntries(newer === "local" ? l[key] : r[key], newer === "local" ? r[key] : l[key], b?.[key]);
 	}
+	// Class redesign phase 1 (core/depth-data.ts): the class's depth map merges per skill id, three-way (a learner entry
+	// beats a job's when both devices changed one skill); the class-wide exam conditions are one value
+	{
+		const depths = mergeSkillDepths(b?.skillDepths, l.skillDepths, r.skillDepths, newer === "local", b !== null);
+		if (depths) out.skillDepths = depths;
+		else delete out.skillDepths;
+		const conditions = mergeExamConditions(b?.examConditions, l.examConditions, r.examConditions, newer === "local", b !== null);
+		if (conditions) out.examConditions = conditions;
+		else delete out.examConditions;
+	}
+	// …and inside one assessment both devices hold live, its depth overrides and conditions merge the same way (the item
+	// itself is the later write; a weigher run on one device and the learner's change on the other both survive)
+	if (Array.isArray(out.assessments)) out.assessments = mergeAssessmentDepths(out.assessments, l.assessments, r.assessments, b?.assessments, newer === "local", b !== null);
 	const lpick = (side: Obj) => Object.fromEntries(COURSE_LINK_UNIT.filter((k) => k in side).map((k) => [k, side[k]]));
 	const linking = threeWay(b ? lpick(b) : null, lpick(l), lpick(r), newer, b !== null);
 	for (const k of COURSE_LINK_UNIT) delete out[k];
@@ -403,6 +417,34 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 	out.updatedAt = maxIso(l.updatedAt, r.updatedAt);
 	out.version = COURSE_VERSION;
 	return result(pretty(out), { loser, notes });
+}
+
+/** Class redesign phase 1: per assessment id both sides hold LIVE, its `skillDepths` merge per skill id and its
+ *  `conditions` as one value, three-way against the base's copy of that item (none: no base). Other items unchanged. */
+function mergeAssessmentDepths(merged: unknown[], local: unknown, remote: unknown, base: unknown, preferLocal: boolean, hasBase: boolean): unknown[] {
+	const liveById = (list: unknown): Map<string, Obj> => {
+		const m = new Map<string, Obj>();
+		for (const e of arr(list)) if (isObj(e) && typeof e.id === "string" && e.deleted !== true) m.set(e.id, e);
+		return m;
+	};
+	const l = liveById(local);
+	const r = liveById(remote);
+	const b = liveById(base);
+	return merged.map((e) => {
+		if (!isObj(e) || typeof e.id !== "string" || e.deleted === true) return e;
+		const li = l.get(e.id);
+		const ri = r.get(e.id);
+		if (!li || !ri) return e;
+		const bi = hasBase ? b.get(e.id) : undefined;
+		const out: Obj = { ...e };
+		const depths = mergeSkillDepths(bi?.skillDepths, li.skillDepths, ri.skillDepths, preferLocal, bi !== undefined);
+		if (depths) out.skillDepths = depths;
+		else delete out.skillDepths;
+		const conditions = mergeExamConditions(bi?.conditions, li.conditions, ri.conditions, preferLocal, bi !== undefined);
+		if (conditions) out.conditions = conditions;
+		else delete out.conditions;
+		return out;
+	});
 }
 
 // ─── Graph ledgers (JSONL) ─────────────────────────────────────────────────
