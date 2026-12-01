@@ -562,7 +562,8 @@ describe("recall-aware hints and \"I don't know\"", () => {
 		assert.ok(practice.includes(H.RECALL_DIAGNOSIS));
 		assert.match(practice, /REASONING STALL[\s\S]*slip:[\s\S]*carry:[\s\S]*RECALL GAP[\s\S]*cue: ONE retrieval cue[\s\S]*reveal:/);
 		assert.match(H.RECALL_DIAGNOSIS, /naming the fact or pointing at it \("use the X theorem", "something from this cluster applies"\) is useless/);
-		assert.match(H.hintPrompt({ n: 1, earlier: [] }), /For a recall gap the levels change/);
+		// review 1, finding 6: the levels are for a reasoning stall; a recall gap gets one cue, then the fact
+		assert.match(H.hintPrompt({ n: 1, earlier: [] }), /For a RECALL GAP the levels do not apply/);
 		assert.deepEqual(H.parseHintReply("SIZE: reveal\nIt is the radius. Hook: RADius sits on the thumb (RADical thumb)."), { size: "reveal", text: "It is the radius. Hook: RADius sits on the thumb (RADical thumb).", labelled: true });
 		assert.equal(H.parseHintReply("SIZE: cue\nStarts with R.").size, "cue");
 		assert.match(H.practiceHintMarkerText({ n: 1, size: "reveal", text: "radius" }), /NOT recalled[\s\S]*taught with missClass cue[\s\S]*re-ask it later in this session/);
@@ -614,7 +615,7 @@ describe("recall-aware hints and \"I don't know\"", () => {
 
 	it("the doctrine and short-session rules say it: diagnose first, re-ask recall items in the session", () => {
 		const doctrine = fs.readFileSync(path.join(import.meta.dirname, "../src/agent/prompts/practice/10-doctrine.md"), "utf-8");
-		assert.match(doctrine, /\*\*First diagnose what is missing\.\*\*[\s\S]*\*\*Reasoning stall\*\*[\s\S]*[Tt]he ladder below applies, unchanged[\s\S]*\*\*Recall gap\*\*[\s\S]*\*\*at most one\*\*[\s\S]*\*\*reveal the fact plainly\*\*[\s\S]*\*\*re-ask it later in this session\*\*/);
+		assert.match(doctrine, /\*\*First diagnose what is missing\.\*\*[\s\S]*\*\*Reasoning stall\*\*[\s\S]*[Tt]he ladder below applies, unchanged[\s\S]*\*\*Recall gap\*\*[\s\S]*\*\*at most one\*\*[\s\S]*\*\*[Rr]eveal the fact plainly\*\*[\s\S]*\*\*re-ask it later in this session\*\*/);
 		assert.match(doctrine, /\*\*"I don't know" beside Hint\.\*\* [\s\S]*Skip the ladder[\s\S]*`surrendered`/);
 		const short = fs.readFileSync(path.join(import.meta.dirname, "../src/agent/prompts/practice/30-short-sessions.md"), "utf-8");
 		assert.match(short, /\*\*Recall items are the exception\.\*\*[\s\S]*do not count against the one retest/);

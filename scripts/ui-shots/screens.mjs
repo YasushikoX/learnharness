@@ -229,6 +229,18 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(65, "class-panel-collapsed", "The class page at 1440 with the side panel collapsed from the header's panel button.");
 		await click(testId("class-panel-collapse"));
 		await visible(testId("class-side-panel"));
+		// WP11 review 1, finding 4: a skipped skill sits under Skipped with Un-skip (skipped for this shot only, then back)
+		const skipFocus = (state) => page.evaluate(async (courseId, focus) => {
+			const res = await fetch(`/api/courses/${courseId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skillFocus: { sk_calvin: focus } }) });
+			if (!res.ok) throw new Error(`skip: ${res.status}`);
+		}, ids.biology, state);
+		await skipFocus("skip");
+		await visit(course, matchesCourse);
+		await scroll(testId("course-skipped"), "center");
+		await capture(75, "class-skipped", "A skipped skill: under Skipped with Un-skip, never a Learn or Practice button, until it is un-skipped.", { around: [testId("course-skipped")], pad: 12 });
+		await skipFocus(null);
+		await visit(course, matchesCourse);
+		await visible(testId("class-side-panel"));
 		// Windows draws its minimise / maximise / close buttons over the top-right corner (owner, 2026-11-29: the panel
 		// toggle was hidden behind them). Simulated here: their width in --lh-wco-right (what Chromium's titlebar-area env
 		// gives the app) and a red box where Windows draws them (about 138 × 32). Nothing in the class header may sit under
