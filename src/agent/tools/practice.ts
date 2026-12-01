@@ -138,7 +138,7 @@ export const courseProblemInputObject = Type.Object({
 		Type.Union([Type.Literal("recognize"), Type.Literal("recall"), Type.Literal("apply"), Type.Literal("derive")], {
 			description:
 				"The depth this problem asks for: recognize (tell what it is), recall (state it from memory), apply (use it on a fresh case), derive (prove or explain why). " +
-				"Omit it to pose at each skill's required depth from the session context.",
+				"Set it on every problem: the required depth the session context lists for the skill it tags (tagging several, the deepest). Left out, the session's required depth is recorded.",
 		}),
 	),
 });

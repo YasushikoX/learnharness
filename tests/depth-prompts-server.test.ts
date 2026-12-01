@@ -42,7 +42,6 @@ describe("courseForTurn: sources and conditions", () => {
 			lectures: [{ id: "lc_1", n: 3, title: "Limits", topics: "", materialIds: [file.id], skillIds: [a], source: "manual", updatedAt: "2026-11-01T00:00:00.000Z" }],
 			examConditions: { aids: ["formula sheet"], minutes: 90, format: { open: 0.9, mc: 0.1 }, source: "exams", updatedAt: "2026-11-30T00:00:00.000Z" },
 		});
-		// (practice on an unlearned skill opens with stream S1's unlock; a lesson reads the same blocks)
 		const started = courses.createCourseSession(course.id, "learn", a);
 		assert.ok(started.ok, started.ok ? "" : started.error);
 		const section = courses.courseForTurn(started.value.id)!.section;
@@ -55,5 +54,40 @@ describe("courseForTurn: sources and conditions", () => {
 		const other = courses.createCourseSession(course.id, "learn", b);
 		assert.ok(other.ok);
 		assert.match(courses.courseForTurn(other.value.id)!.section, /SOURCES: no pages are linked to this session's skills yet/);
+	});
+
+	it("practice on an unlearned skill lists its sources, its depth and the target assessment's conditions (not the class's)", () => {
+		const course = courseStore.createCourse("Stats");
+		courseStore.updateCourse(course.id, {
+			status: "draft",
+			draft: { createdAt: "t", summary: "s", skills: [{ key: "s1", name: "Variance", statement: "Compute a variance", requires: [], restsOn: [] }] },
+		});
+		const approved = courses.approveCourse(course.id);
+		assert.ok(approved.ok);
+		const [a] = approved.value.skills as [string];
+		const file = materialStore.add(course.id, { kind: "text", name: "Lecture 2.md", ext: ".md", bytes: new TextEncoder().encode("# Variance\n") });
+		const soon = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+		const at = "2026-11-30T00:00:00.000Z";
+		courseStore.updateCourse(course.id, {
+			skillCites: { [a]: "Lecture 2 p. 3" },
+			lectures: [{ id: "lc_2", n: 2, title: "Spread", topics: "", materialIds: [file.id], skillIds: [a], source: "manual", updatedAt: at }],
+			skillDepths: { [a]: { depth: "apply", source: "exams", updatedAt: at } },
+			examConditions: { aids: ["calculator"], format: { open: 0.9, mc: 0.1 }, source: "exams", updatedAt: at },
+			assessments: [{
+				id: "as_mid", kind: "midterm", title: "Midterm 2", date: soon, topics: "", skillIds: [a], source: "manual", updatedAt: at,
+				skillDepths: { [a]: { depth: "recall", source: "learner", reason: "only the definition", updatedAt: at } },
+				conditions: { aids: ["formula sheet"], minutes: 45, format: { open: 0.2, mc: 0.8 }, source: "exams", updatedAt: at },
+			}],
+		});
+		// stream S1 removed the 409 for practice on a skill not learned yet
+		const started = courses.createCourseSession(course.id, "practice", a);
+		assert.ok(started.ok, started.ok ? "" : started.error);
+		const section = courses.courseForTurn(started.value.id)!.section;
+		assert.match(section, new RegExp(`- \\[${a}\\] Variance: the skill map cites "Lecture 2 p\\. 3" · lecture "2: Spread" \\(files: ${file.id} "Lecture 2\\.md"\\)`));
+		assert.match(section, new RegExp(`- \\[${a}\\] Variance: Recall \\(the learner set it: only the definition\\)`));
+		assert.match(section, /Pass `depth` on EVERY `problem` call/);
+		assert.match(section, /EXAM CONDITIONS for "Midterm 2" \(from the class's exams\): aids allowed: formula sheet · 45 minutes\./);
+		assert.match(section, /"Midterm 2" is about 20% open response, 80% multiple choice/);
+		assert.doesNotMatch(section, /calculator/);
 	});
 });

@@ -110,7 +110,7 @@ import { stampNewSession, titleFromPrompt } from "./chats.ts";
 import { abortAssessmentFind, allSelfReports, stampAfter, upcomingView } from "./assessments.ts";
 import { assessmentCovers, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { resolveDepth, type Depth, type ExamConditions, type ResolvedDepth } from "../core/depth.ts";
-import { sanitizeExamConditions, sanitizeSkillDepths } from "../core/depth-data.ts";
+import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
 import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
@@ -1026,14 +1026,22 @@ function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInp
 
 type WeighedDepthEntry = WeighedCourse["assessments"][number]["skillDepths"][number];
 
+/** A weigher result written over a held depth map through core/depth-data.ts withJobDepths (never over a learner entry).
+ *  The run replaces the previous jobs' entries: a job entry it no longer gives (a sparse assessment override it dropped,
+ *  a skill no longer on the map) goes; learner entries stay. */
 function mergeWeighedDepths(held: SkillDepths | undefined, depths: readonly WeighedDepthEntry[], skillIds: readonly string[], updatedAt: string): SkillDepths | undefined {
 	const allowed = new Set(skillIds);
-	const kept = Object.entries(held ?? {}).filter(([id, d]) => allowed.has(id) && d?.source === "learner");
-	const keptIds = new Set(kept.map(([id]) => id));
-	for (const { skill, ...depth } of depths) {
-		if (!keptIds.has(skill) && allowed.has(skill)) kept.push([skill, { ...depth, updatedAt }]);
+	let next: SkillDepths = Object.fromEntries(Object.entries(sanitizeSkillDepths(held)).filter(([, d]) => d.source === "learner"));
+	for (const source of ["exams", "estimated"] as const) {
+		const incoming = Object.fromEntries(depths.filter((d) => d.source === source && allowed.has(d.skill)).map(({ skill, depth, reason }) => [skill, { depth, reason }]));
+		next = withJobDepths(next, incoming, source, updatedAt);
 	}
-	return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+	return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/** A weigher's conditions written through core/depth-data.ts withJobConditions (a learner's stay). */
+function weighedConditions(held: unknown, { source, ...conditions }: WeighedCourse["conditions"], updatedAt: string): ExamConditions | undefined {
+	return withJobConditions(held, conditions, source, updatedAt);
 }
 
 /** Returns true when the input changed while this run was reading it. */
@@ -1073,14 +1081,14 @@ async function runWeigh(courseId: string, controller: AbortController, snapshot?
 			if (!profile) return a;
 			const stamp = stampAfter(a.updatedAt);
 			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, fresh.skills, stamp);
-			const conditions = a.conditions?.source === "learner" ? a.conditions : { ...profile.conditions, updatedAt: stamp };
-			if (conditions === a.conditions && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
+			const conditions = weighedConditions(a.conditions, profile.conditions, stamp);
+			if ((a.conditions?.source === "learner" || isDeepStrictEqual(conditions, a.conditions)) && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
 			return { ...a, skillDepths, conditions, updatedAt: stamp };
 		}) : undefined;
 		stores.courseStore.updateCourse(courseId, {
 			skillWeights: mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills),
 			skillDepths: mergeWeighedDepths(fresh.skillDepths, result.weights.map(({ skill, depth }) => ({ skill, ...depth })), fresh.skills, updatedAt),
-			examConditions: fresh.examConditions?.source === "learner" ? fresh.examConditions : { ...result.conditions, updatedAt },
+			examConditions: weighedConditions(fresh.examConditions, result.conditions, updatedAt),
 			...(assessments ? { assessments } : {}),
 			weightsSummary: result.summary,
 			weightsAt: updatedAt,
@@ -1634,7 +1642,9 @@ export function courseSessionSkillNames(chatId: string): { courseId: string; ski
 	const nodeIds = new Set(graph.nodes.map((n) => n.id));
 	const all = allSkills(nodeIds);
 	const course = stores.courseStore.getCourse(link.courseId);
-	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name, ...(course ? { depth: resolveDepth(course, id).depth } : {}) }));
+	// the same required depth the session's course section names (its target assessment's, else the class's)
+	const depths = course ? sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now())) : undefined;
+	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name, ...(depths?.get(id) ? { depth: depths.get(id)!.depth } : {}) }));
 	return { courseId: link.courseId, skills };
 }
 

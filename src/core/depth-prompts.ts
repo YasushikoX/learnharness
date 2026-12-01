@@ -224,7 +224,7 @@ export function practiceGroundingLines(skills: readonly GroundedSkill[], conditi
 	if (withDepth.length > 0) {
 		const used = [...new Set(withDepth.map((s) => s.depth!.depth))];
 		lines.push(
-			`REQUIRED DEPTH (${DEPTH_SCALE}): pose each problem at the depth the class needs for the skills it tags (a problem tagging several asks each at least at its own), and set the \`problem\` call's \`depth\` to the depth you posed it at.`,
+			`REQUIRED DEPTH (${DEPTH_SCALE}): pose each problem at the depth the class needs for the skills it tags (a problem tagging several asks each at least at its own). Pass \`depth\` on EVERY \`problem\` call: the required depth listed here for the skill it tags (tagging several, the deepest of theirs); the evidence records it, and an item never counts for a depth above its own.`,
 			...withDepth.map((s) => `- [${s.id}] ${s.name}: ${depthTag(s.depth!)}`),
 			"At each depth:",
 			...used.map((d) => `- ${PRACTICE_DEPTH_RULES[d]}`),

@@ -109,7 +109,7 @@ describe("practice, review and check by depth and format", () => {
 		assert.match(text, /- \[sk_b\] SK_B: Derive \(from the class's exams\)/);
 		assert.ok(text.includes(PRACTICE_DEPTH_RULES.recall) && text.includes(PRACTICE_DEPTH_RULES.derive));
 		assert.ok(!text.includes(PRACTICE_DEPTH_RULES.apply) && !text.includes(PRACTICE_DEPTH_RULES.recognize));
-		assert.match(text, /set the `problem` call's `depth`/);
+		assert.match(text, /Pass `depth` on EVERY `problem` call/);
 		assert.match(text, /lean deeper: pose at the deeper of two plausible depths/);
 	});
 
