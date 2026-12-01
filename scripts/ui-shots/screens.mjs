@@ -235,10 +235,12 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 			if (!res.ok) throw new Error(`skip: ${res.status}`);
 		}, ids.biology, state);
 		await skipFocus("skip");
+		await settle(); // the open page refetches on the change: let it finish before leaving
 		await visit(course, matchesCourse);
 		await scroll(testId("course-skipped"), "center");
 		await capture(75, "class-skipped", "A skipped skill: under Skipped with Un-skip, never a Learn or Practice button, until it is un-skipped.", { around: [testId("course-skipped")], pad: 12 });
 		await skipFocus(null);
+		await settle();
 		await visit(course, matchesCourse);
 		await visible(testId("class-side-panel"));
 		// Windows draws its minimise / maximise / close buttons over the top-right corner (owner, 2026-11-29: the panel
