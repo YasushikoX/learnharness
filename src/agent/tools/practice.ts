@@ -133,6 +133,14 @@ export const courseProblemInputObject = Type.Object({
 			"REQUIRED in a course session — the skill id(s) this problem tests, from the session context's skill list. " +
 			"Only the skills solving it genuinely requires; the outcome you conclude with moves exactly these skills' review boxes.",
 	}),
+	// class redesign phase 1 (core/depth.ts): the evidence records the depth the item was asked at
+	depth: Type.Optional(
+		Type.Union([Type.Literal("recognize"), Type.Literal("recall"), Type.Literal("apply"), Type.Literal("derive")], {
+			description:
+				"The depth this problem asks for: recognize (tell what it is), recall (state it from memory), apply (use it on a fresh case), derive (prove or explain why). " +
+				"Omit it to pose at each skill's required depth from the session context.",
+		}),
+	),
 });
 
 /** A skill reference → its id: an exact id, else a case-insensitive name. */
