@@ -93,8 +93,9 @@ export function difficultySection(difficulty: Difficulty): string {
 	}
 	if (difficulty === "exam") {
 		lines.push(
-			"Make it exam-level: as hard as a real exam question, or slightly harder. When the course's sources include past exams, " +
-				"calibrate the length, the style and the difficulty to them. It may combine steps the way an exam does.",
+			"Make it exam-level: as hard as a real exam question, or slightly harder. Follow the exam conditions and question format " +
+				"the course section names (its aids, its time, what it prints, its mix of open and multiple-choice items), and calibrate " +
+				"the length, the style and the difficulty to the class's past exams when its files hold them. It may combine steps the way an exam does.",
 		);
 	}
 	return `<difficulty>\n${lines.join("\n")}\n</difficulty>`;
