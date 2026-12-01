@@ -337,6 +337,44 @@ describe("4. a rollback step that fails is reported; Undo all checks every chang
 		});
 	});
 
+	it("final re-check 2: the session write fails and the class's own restore fails too: reported as still changed", () => {
+		const { courseId } = approvedCourse();
+		const chatId = session(courseId, "practice");
+		const port = feedbackPortFor(chatId, () => null)!;
+		const realUpdate = courseStore.updateCourse.bind(courseStore);
+		let writes = 0;
+		courseStore.updateCourse = ((id: string, patch: Parameters<typeof realUpdate>[1]) => {
+			writes++;
+			if (writes === 1) {
+				const out = realUpdate(id, patch);
+				chatStore.deleteChat(chatId); // the session goes away mid-turn: its write fails
+				return out;
+			}
+			return null; // and the class restore fails as well
+		}) as typeof courseStore.updateCourse;
+		try {
+			const out = port.apply({ scope: "class", changes: [{ kind: "setting", field: "pace", value: "crash" }] });
+			assert.equal(out.ok, false);
+			assert.equal((out as { partial?: boolean }).partial, true);
+			assert.match((out as { error: string }).error, /setting pace/);
+			assert.doesNotMatch((out as { error: string }).error, /nothing was changed/);
+		} finally {
+			courseStore.updateCourse = realUpdate;
+		}
+		assert.equal(getCourse(courseId).pace, "crash", "the class value is still the new one, as reported");
+	});
+
+	it("final re-check 1: the failed-start settle (no turn messages) keeps a saved class Feedback as a note", async () => {
+		const { courseId } = approvedCourse();
+		const chatId = session(courseId, "practice");
+		const marker = feedbackMarkerFor({ type: "feedback", text: "Fewer analogies, please", scope: "class", requestId: "rq_start" } as never, "class");
+		chatStore.saveMessages(chatId, [...chatStore.getChat(chatId)!.messages, marker as LhMessage]);
+		// what the handler's finally does when the input is saved but the turn never started
+		assert.equal(fallback.settleClassFeedback(chatId, new Set()), true);
+		const saved = (getCourse(courseId).teachingNotes ?? []).filter((n) => !("deleted" in n && n.deleted));
+		assert.equal(saved.length, 1);
+	});
+
 	it("Undo all refused while any change of the group no longer holds: none of the others is undone", async () => {
 		const { courseId, a } = approvedCourse();
 		const chatId = session(courseId, "practice");

@@ -106,7 +106,7 @@ function resolve(c: FeedbackChange, target: "class" | "session" | "global", cour
 }
 
 /** Write one resolved change; the change its card shows. */
-function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boolean }): { ok: true; change: ClassChange } | { ok: true; change: null; already: string } | { ok: false; error: string } {
+function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boolean }): { ok: true; change: ClassChange } | { ok: true; change: null; already: string } | { ok: false; error: string; stuck?: string } {
 	const { courseId, chatId } = ctx;
 	const names = (course: CourseRecord) => Object.fromEntries(skillsOf(course).map((s) => [s.id, s.name]));
 	switch (op.op) {
@@ -147,8 +147,15 @@ function write(op: Op, ctx: { courseId: string; chatId: string; inSession: boole
 			if (sessionSettingOf(chatId, sessionField) === want) return { ok: true, change: { kind: "setting", courseId, field: op.field, before, after } };
 			const session = writeSessionSetting(chatId, sessionField, want);
 			if (!session.ok) {
-				writeSetting(courseId, op.field, before, true);
-				return session;
+				// the class write is taken back; if that fails too, the caller reports it as still changed (final re-check 2)
+				let problem: string | null = null;
+				try {
+					const back = writeSetting(courseId, op.field, before, true);
+					if (!back.ok) problem = back.error;
+				} catch (err) {
+					problem = err instanceof Error ? err.message : String(err);
+				}
+				return problem ? { ok: false, error: session.error, stuck: `setting ${op.field} (${problem})` } : session;
 			}
 			return { ok: true, change: { kind: "setting", courseId, field: op.field, before, after, session: { chatId, ...session.value } } };
 		}
@@ -231,7 +238,7 @@ export function feedbackPortFor(chatId: string, revert: (change: ClassChange) =>
 			for (const op of ops) {
 				const out = write(op, { courseId, chatId, inSession });
 				if (!out.ok) {
-					const stuck: string[] = [];
+					const stuck: string[] = "stuck" in out && out.stuck ? [out.stuck] : [];
 					for (const c of [...written].reverse()) {
 						let problem: string | null;
 						try {

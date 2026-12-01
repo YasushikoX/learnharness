@@ -1347,6 +1347,13 @@ export async function handleChatInput(
 	} finally {
 		if (turnClaimed && !handedOff) {
 			timeline?.finish(preparation?.signal.aborted === true, preparation?.signal.aborted ? null : "preparation");
+			// final re-check 1: the input is saved but the turn never started (no settlement callback will run): class
+			// Feedback in it still gets its fallback teaching note
+			if (inputSaved) {
+				try {
+					if (settleClassFeedback(chatId, new Set())) emit("record-changed", { chatId });
+				} catch (err) { console.error(`[chat ${chatId}] feedback fallback after a failed start:`, err); }
+			}
 			try {
 				if (!preparation || preparation.isCurrent()) applyParkedDismissal(stores.chatStore, chatId);
 			} catch (err) { console.error(`[chat ${chatId}] parked dismissal failed:`, err); }
