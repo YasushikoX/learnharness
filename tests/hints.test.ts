@@ -45,7 +45,8 @@ describe("the instruction texts", () => {
 		assert.match(text, /1: where to look/);
 		assert.match(text, /2: the idea, rule or definition that applies, named/);
 		assert.match(text, /3: the move outlined in words/);
-		assert.match(text, /Never a worked step, a number or expression from the answer, or which option is right or wrong/);
+		// WP11 review 1, finding 6: the ban covers reasoning hints and retrieval cues (a recall gap's reveal states the fact)
+		assert.match(text, /For a reasoning hint or a retrieval cue: never a worked step, a number or expression from the answer, or which option is right or wrong/);
 		assert.match(text, /Hints already given on this question:\n1: Look at the roots\./);
 		assert.match(text, /What the learner has written so far.*I tried A e\^\{-2x\}/);
 		const first = hintPrompt({ n: 1, earlier: [] });
