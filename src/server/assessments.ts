@@ -655,7 +655,12 @@ export function upcomingView(course: CourseRecord, now = Date.now(), timeZone?: 
 		if (m) syllabusHint = { materialId: m.id, name: m.name };
 	}
 	return {
-		items,
+		// a cleared assessment's conditions are stored as an explicit null (the sync rule); the page reads none
+		items: items.map((a) => {
+			if (a.conditions !== null) return a;
+			const { conditions: _cleared, ...rest } = a;
+			return rest;
+		}),
 		...(next ? { nextId: next.id } : {}),
 		finding: assessmentFinding(course.id),
 		...(course.assessmentsError ? { error: course.assessmentsError } : {}),

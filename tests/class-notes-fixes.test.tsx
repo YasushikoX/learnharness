@@ -638,6 +638,7 @@ describe("14. prompt digests: identical to the base (eea43fe3) apart from the WP
 		const back = undoEdits(teacher, [
 			[now("teacher/05-method.md"), cr1("teacher-05-method.md")],
 			[now("teacher/10-planning.md"), cr1("teacher-10-planning.md")],
+			[now("teacher/30-question-principles.md"), cr1("teacher-30-question-principles.md")],
 		]);
 		assert.equal(sha(back), BASE.teacher, "nothing else in the teacher prompt moved");
 		assert.equal(sha(agentSystemPrompt("practice", { learner, classNotes: "" })), sha(agentSystemPrompt("practice", { learner })));
