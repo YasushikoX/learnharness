@@ -34,6 +34,7 @@ import { healToolRecord } from "./tools/heal.ts";
 import { verifyQuestion } from "./question-verify.ts";
 import type { GraphStore } from "../core/ports.ts";
 import type { LessonVocabulary } from "../core/coverage-ledger.ts";
+import type { Depth } from "../core/depth.ts";
 
 export { jobTools };
 export type { ProbeDoneContext } from "./tools/probe.ts";
@@ -247,13 +248,13 @@ function explainDescription(name: "explain" | "recall", nodeId: boolean, scope: 
 				"Set `lead` (required) to the text he reads before the question; the field's own description says what it holds. "
 			: "") +
 		(scope === "all"
-			? "In this course lesson, `type` final poses the lesson's FINAL PROBLEM: one unaided problem taking the whole skill, with no hint " +
+			? "In this course lesson, `type` final poses the lesson's FINAL PROBLEM: one unaided problem taking the whole skill (when the course section names a REQUIRED DEPTH, asking at that depth), with no hint " +
 				"anywhere in `lead`, `question` or `details`, and it is a case not used earlier in this lesson (shorter if he asks, never a reuse); " +
 				"if he says it is too big or too hard, that is not an attempt: set `previous` to skipped and pose a smaller final on the same node; " +
 				"say what his last answer showed before the call, not in `lead`; after his answer, say what was right and wrong, then call finish_lesson. " +
 				"`type` recall is the lesson's OPENER: a short question on an earlier skill he learned (set `skill`), posed before the new material."
 			: "") +
-		(nodeId ? WRITTEN_ANSWER_RULE + (scope === "all" ? " A final problem is the exception: it takes the whole skill." : "") : "") +
+		(nodeId ? WRITTEN_ANSWER_RULE + (scope === "all" ? " A final problem is the exception: it takes the whole skill (when the course section names a REQUIRED DEPTH, asking at that depth)." : "") : "") +
 		(mixed ? QUIZ_FORM_RULE : "")
 	);
 }
@@ -499,6 +500,8 @@ export interface TeacherToolContext extends PlanToolContext {
 		openerSkills?: ReadonlyArray<{ id: string; name: string }>;
 		/** The skill's vocabulary finish check (WP5, core/coverage-ledger.ts); absent without coverage. */
 		vocabulary?: LessonVocabulary;
+		/** The skill's required depth, read live (CR1 review fix 4): stamped on the final problem when it is posed. */
+		depth?: () => Depth | undefined;
 	};
 }
 

@@ -29,6 +29,7 @@
 
 import { chatVersionFor } from "./contracts/chat.ts";
 import { mergeEntries } from "./assessments.ts";
+import { mergeExamConditions, mergeSkillDepths } from "./depth-data.ts";
 
 export type Side = "local" | "remote";
 
@@ -213,15 +214,32 @@ function concludeGrades(message: unknown): unknown[] | null {
 	return Array.isArray(grades) && grades.length > 0 ? grades : null;
 }
 
-/** "Grade again" is the one edit of an earlier message: it writes grades into a conclude result that had
- *  none. Where the two copies hold the same message, the graded one is kept, whichever side it is on. */
+/** How far a class Feedback marker is settled (S4 review 1, server/feedback-fallback.ts): 0 not yet, 1 its words saved
+ *  as a fallback note (`change`), 2 that note superseded by the tutor's own feedback_apply (`superseded`). Null when the
+ *  message is not a Feedback marker. */
+function feedbackSettled(message: unknown): number | null {
+	if (!isObj(message) || message.role !== "custom" || message.customType !== "teaching-feedback") return null;
+	const d = isObj(message.details) ? message.details : {};
+	return d.superseded === true ? 2 : d.change !== undefined ? 1 : 0;
+}
+
+/** "Grade again" is one edit of an earlier message: it writes grades into a conclude result that had none. Where the two
+ *  copies hold the same message, the graded one is kept, whichever side it is on. The other (S4): settling a class
+ *  Feedback marker; the further-settled copy is kept. */
 function keepGraded(chosen: unknown[], other: readonly unknown[]): unknown[] {
-	return chosen.map((m, i) => (i < other.length && concludeGrades(m) === null && concludeGrades(other[i]) !== null ? other[i] : m));
+	return chosen.map((m, i) => {
+		if (i >= other.length) return m;
+		if (concludeGrades(m) === null && concludeGrades(other[i]) !== null) return other[i];
+		const a = feedbackSettled(m);
+		const b = feedbackSettled(other[i]);
+		return a !== null && b !== null && idOf(m) === idOf(other[i]) && b > a ? other[i] : m;
+	});
 }
 
 /**
  * Messages are append-only (nothing regenerates or deletes one, and the only
- * edit is "Grade again" writing grades into a conclude result, see keepGraded), so
+ * edits are "Grade again" writing grades into a conclude result and a class
+ * Feedback marker being settled, see keepGraded), so
  * two copies of a chat are normally one a prefix of the other: take the
  * longer. The one exception is a compaction marker (upstream v0.6.1): it is
  * inserted where the summarized chat ended, before any message that arrived
@@ -329,7 +347,7 @@ const COURSE_UNIT = ["status", "skills", "draft", "error", "coverage", "coverage
 /** WP9: the "link skills to lectures" step's state moves together. */
 const COURSE_LINK_UNIT = ["lecturesLinkError", "lecturesLinkedAt", "lecturesLinkedKey"] as const;
 /** The weighing pass's fields move together too (fork addition, 2026-11-13): weights, its summary, when and why it failed. */
-const COURSE_WEIGHTS_UNIT = ["skillWeights", "weightsSummary", "weightsAt", "pastExams", "weightsError"] as const;
+const COURSE_WEIGHTS_UNIT = ["skillWeights", "weightsSummary", "weightsAt", "pastExams", "weightsError", "weightsKey"] as const;
 /** The "Find quizzes and exams" pass's pending proposal and its state (WP8). */
 const COURSE_PROPOSAL_UNIT = ["assessmentProposal", "assessmentsError", "assessmentsScannedAt"] as const;
 
@@ -431,6 +449,19 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 		if (!Array.isArray(l[key]) && !Array.isArray(r[key])) continue;
 		out[key] = mergeEntries(newer === "local" ? l[key] : r[key], newer === "local" ? r[key] : l[key], b?.[key]);
 	}
+	// Class redesign phase 1 (core/depth-data.ts): the class's depth map merges per skill id, three-way (a learner entry
+	// beats a job's when both devices changed one skill); the class-wide exam conditions are one value
+	{
+		const depths = mergeSkillDepths(b?.skillDepths, l.skillDepths, r.skillDepths, newer === "local", b !== null);
+		if (depths) out.skillDepths = depths;
+		else delete out.skillDepths;
+		const conditions = mergeExamConditions(b?.examConditions, l.examConditions, r.examConditions, newer === "local", b !== null);
+		if (conditions) out.examConditions = conditions;
+		else delete out.examConditions;
+	}
+	// …and inside one assessment both devices hold live, its depth overrides and conditions merge the same way (the item
+	// itself is the later write; a weigher run on one device and the learner's change on the other both survive)
+	if (Array.isArray(out.assessments)) out.assessments = mergeAssessmentDepths(out.assessments, l.assessments, r.assessments, b?.assessments, newer === "local", b !== null);
 	const lpick = (side: Obj) => Object.fromEntries(COURSE_LINK_UNIT.filter((k) => k in side).map((k) => [k, side[k]]));
 	const linking = threeWay(b ? lpick(b) : null, lpick(l), lpick(r), newer, b !== null);
 	for (const k of COURSE_LINK_UNIT) delete out[k];
@@ -447,6 +478,78 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 	out.updatedAt = maxIso(l.updatedAt, r.updatedAt);
 	out.version = COURSE_VERSION;
 	return result(pretty(out), { loser, notes });
+}
+
+/** Class redesign phase 1: per assessment id both sides hold LIVE, its `skillDepths` merge per skill id and its
+ *  `conditions` as one value, three-way against the base's copy of that item (none: no base). Other items unchanged.
+ *
+ *  An older build rebuilds every assessment from a field allowlist on any assessment write, so a side that LACKS a field
+ *  left it UNCHANGED (its base value stands in), never deleted it: only an explicit clear does (`skillDepths: {}`,
+ *  `conditions: null`; core/assessments.ts), and a merged clear is kept explicit so it outlives the next older copy. */
+function mergeAssessmentDepths(merged: unknown[], local: unknown, remote: unknown, base: unknown, preferLocal: boolean, hasBase: boolean): unknown[] {
+	const liveById = (list: unknown): Map<string, Obj> => {
+		const m = new Map<string, Obj>();
+		for (const e of arr(list)) if (isObj(e) && typeof e.id === "string" && e.deleted !== true) m.set(e.id, e);
+		return m;
+	};
+	const l = liveById(local);
+	const r = liveById(remote);
+	const b = liveById(base);
+	return merged.map((e) => {
+		if (!isObj(e) || typeof e.id !== "string" || e.deleted === true) return e;
+		const li = l.get(e.id);
+		const ri = r.get(e.id);
+		if (!li || !ri) return e;
+		const bi = hasBase ? b.get(e.id) : undefined;
+		// absent = unchanged: the base's value (no base: nothing, so the other side's value is kept)
+		const side = (item: Obj, key: string): unknown => (key in item ? item[key] : bi?.[key]);
+		const out: Obj = { ...e };
+		const ld = side(li, "skillDepths");
+		const rd = side(ri, "skillDepths");
+		const depths = mergeSkillDepths(bi?.skillDepths, ld, rd, preferLocal, bi !== undefined);
+		if (depths) out.skillDepths = depths;
+		else if (isObj(ld) || isObj(rd)) out.skillDepths = {};
+		else delete out.skillDepths;
+		const lc = side(li, "conditions");
+		const rc = side(ri, "conditions");
+		const conditions = mergeExamConditions(bi?.conditions, lc, rc, preferLocal, bi !== undefined);
+		if (conditions) out.conditions = conditions;
+		else if (lc === null || rc === null) out.conditions = null;
+		else delete out.conditions;
+		return out;
+	});
+}
+
+/** The assessment fields an older build's allowlist drops (class redesign phase 1). */
+const ASSESSMENT_OVERLAY_FIELDS = ["skillDepths", "conditions"] as const;
+
+/**
+ * A course file PULLED as it is from the repo (this device changed nothing since the last sync, so the engine takes the
+ * repo's bytes without a merge; CR1 review fix 1): when the repo's copy was written by an OLDER build, its assessments
+ * lack the overlay fields (`skillDepths`, `conditions`) because that build rebuilds each item from a field allowlist.
+ * For every assessment both copies hold LIVE, a field the repo's copy LACKS is taken from this device's copy (which is
+ * the last synced one): absence means "an older build did not keep it", never a clear. An explicit clear in the repo's
+ * copy (`skillDepths: {}`, `conditions: null`) is kept, a deletion (tombstone) or a removed item stays removed, and
+ * class-level fields are untouched (the older course store writes back every field it read). Returns the repaired file,
+ * or null when nothing was missing (the repo's bytes are taken as they are). Pure.
+ */
+export function restoreCourseOverlayOnPull(local: string, remote: string): string | null {
+	const l = parseObj(local);
+	const r = parseObj(remote);
+	if (!l || !r || !Array.isArray(r.assessments)) return null;
+	const mine = new Map<string, Obj>();
+	for (const e of arr(l.assessments)) if (isObj(e) && typeof e.id === "string" && e.deleted !== true) mine.set(e.id, e);
+	let changed = false;
+	const assessments = r.assessments.map((e) => {
+		if (!isObj(e) || typeof e.id !== "string" || e.deleted === true) return e;
+		const own = mine.get(e.id);
+		if (!own) return e;
+		const missing = ASSESSMENT_OVERLAY_FIELDS.filter((k) => !(k in e) && k in own);
+		if (missing.length === 0) return e;
+		changed = true;
+		return { ...e, ...Object.fromEntries(missing.map((k) => [k, own[k]])) };
+	});
+	return changed ? pretty({ ...r, assessments }) : null;
 }
 
 // ─── Graph ledgers (JSONL) ─────────────────────────────────────────────────

@@ -9,7 +9,11 @@ import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type ToolCall } from "@earendil-works/pi-ai";
+import type { Assessment } from "../src/core/assessments.ts";
+import type { WeighedCourse } from "../src/agent/subagents/exam-weigher.ts";
+import type { CourseRecord } from "../src/core/contracts.ts";
 
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-exam-plan-"));
 process.env.LH_DATA_DIR = TMP_DATA;
@@ -18,7 +22,11 @@ const plan = await import("../src/core/exam-plan.ts");
 const mastery = await import("../src/core/mastery.ts");
 const { weighCourse, weightsProblems } = await import("../src/agent/subagents/exam-weigher.ts");
 const { courseStore } = await import("../src/store/courses.ts");
+const { materialStore } = await import("../src/store/materials.ts");
+const { writeSettings } = await import("../src/store/settings.ts");
 const courses = await import("../src/server/courses.ts");
+const { addUploadedMaterial, removeMaterial } = await import("../src/server/materials.ts");
+const { subscribe } = await import("../src/core/events.ts");
 const { PATCH, GET } = await import("../app/api/courses/[id]/route.ts");
 const { GET: todayGET } = await import("../app/api/today/route.ts");
 const { mergeFile } = await import("../src/core/sync-merge.ts");
@@ -116,46 +124,104 @@ describe("the exam date, pace and forecast", () => {
 	});
 });
 
+function engine(steps: FauxResponseStep[]) {
+	const faux = createFauxCore({});
+	faux.setResponses(steps);
+	return { model: faux.getModel(), streamFn: faux.streamSimple };
+}
+const submit = (input: unknown, id: string) => fauxAssistantMessage([fauxToolCall("submit_weights", input as ToolCall["arguments"], { id })], { stopReason: "toolUse" });
+const depth = { depth: "derive", source: "exams", reason: "Exam 2025 task 1 asks for a proof" } as const;
+const conditions = { source: "exams", format: { open: 1, mc: 0 }, reason: "Exam 2025 has worked problems", aids: ["formula sheet"], showWork: true, minutes: 90 } as const;
+const entry = (skill: string, weight: 0 | 1 | 2 | 3 = 1) => ({ skill, weight, reason: "Exam 2025 task 1", depth });
+const profile = (weights: WeighedCourse["weights"], assessments: WeighedCourse["assessments"] = []): WeighedCourse => ({
+	summary: "Used Exam 2025.",
+	weights,
+	conditions: { ...conditions, aids: [...conditions.aids] },
+	assessments,
+});
+
 describe("the exam weigher (scripted model)", () => {
 	const skills = [{ id: "sk_a", name: "A", statement: "Do a" }, { id: "sk_b", name: "B", statement: "Do b" }];
-	function engine(steps: FauxResponseStep[]) {
-		const faux = createFauxCore({});
-		faux.setResponses(steps);
-		return { model: faux.getModel(), streamFn: faux.streamSimple };
-	}
-	const submit = (input: unknown, id: string) => () => fauxAssistantMessage([fauxToolCall("submit_weights", input as ToolCall["arguments"], { id })], { stopReason: "toolUse" });
+	const input = { title: "T", materialsSection: "<curriculum/>", skills, language: "en" as const, assessments: [] };
 	const deps = (steps: FauxResponseStep[]) => ({ engine: engine(steps), tools: {}, courseId: "course_t", onStep: () => {} });
 
 	it("an incomplete answer is sent back; the corrected one is returned", async () => {
-		const partial = { summary: "Used Exam 2025.", weights: [{ skill: "sk_a", weight: 3, reason: "Exam 2025 task 1" }] };
-		const full = { summary: "Used Exam 2025.", weights: [{ skill: "sk_a", weight: 3, reason: "Exam 2025 task 1" }, { skill: "sk_b", weight: 0, reason: "never examined" }] };
-		const out = await weighCourse({ title: "T", materialsSection: "<curriculum/>", skills, language: "en" }, deps([submit(partial, "c1"), submit(full, "c2")]));
+		const partial = profile([entry("sk_a", 3)]);
+		const full = profile([entry("sk_a", 3), { ...entry("sk_b", 0), reason: "never examined" }]);
+		const out = await weighCourse(input, deps([submit(partial, "c1"), submit(full, "c2")]));
 		assert.deepEqual(out.weights.map((w) => [w.skill, w.weight]), [["sk_a", 3], ["sk_b", 0]]);
 		assert.equal(out.summary, "Used Exam 2025.");
 	});
 
 	it("keeps the past-exam count the pass reports, and leaves it out when the pass does not say", async () => {
-		const entries = [{ skill: "sk_a", weight: 3, reason: "r" }, { skill: "sk_b", weight: 0, reason: "r" }];
-		const withCount = await weighCourse({ title: "T", materialsSection: "", skills, language: "en" }, deps([submit({ summary: "s", pastExams: 2, weights: entries }, "c1")]));
+		const answer = profile([entry("sk_a", 3), entry("sk_b", 0)]);
+		const withCount = await weighCourse(input, deps([submit({ ...answer, pastExams: 2 }, "c1")]));
 		assert.equal(withCount.pastExams, 2);
-		const without = await weighCourse({ title: "T", materialsSection: "", skills, language: "en" }, deps([submit({ summary: "s", weights: entries }, "c1")]));
+		const without = await weighCourse(input, deps([submit(answer, "c1")]));
 		assert.equal("pastExams" in without, false);
 	});
 
 	it("reads a weights array the model sent as one JSON string", async () => {
-		const stringified = { summary: "s", weights: JSON.stringify([{ skill: "sk_a", weight: 1, reason: "r" }, { skill: "sk_b", weight: 2, reason: "r" }]) };
-		const out = await weighCourse({ title: "T", materialsSection: "", skills, language: "en" }, deps([submit(stringified, "c1")]));
+		const answer = profile([entry("sk_a"), entry("sk_b", 2)]);
+		const out = await weighCourse(input, deps([submit({ ...answer, weights: JSON.stringify(answer.weights) }, "c1")]));
 		assert.equal(out.weights.length, 2);
 	});
 
 	it("the check names a missing, repeated and unknown skill", () => {
-		const entry = (skill: string) => ({ skill, weight: 1 as const, reason: "r" });
-		assert.deepEqual(weightsProblems({ summary: "s", weights: [entry("sk_a"), entry("sk_b")] }, ["sk_a", "sk_b"]), []);
-		const problems = weightsProblems({ summary: "s", weights: [entry("sk_a"), entry("sk_a"), entry("sk_z")] }, ["sk_a", "sk_b"]);
+		assert.deepEqual(weightsProblems(profile([entry("sk_a"), entry("sk_b")]), ["sk_a", "sk_b"]), []);
+		const problems = weightsProblems(profile([entry("sk_a"), entry("sk_a"), entry("sk_z")]), ["sk_a", "sk_b"]);
 		assert.equal(problems.length, 3);
 		assert.match(problems.join("\n"), /"sk_z" is not a listed skill id/);
 		assert.match(problems.join("\n"), /"sk_a" has more than one entry/);
 		assert.match(problems.join("\n"), /no entry for "sk_b"/);
+	});
+
+	it("requires known assessment and override skill ids, valid depths, and a format mix summing to one", async () => {
+		const exam = { id: "as_final", title: "Final", kind: "final" as const, topics: "Proofs", skillIds: ["sk_a"], cite: "Syllabus p. 2" };
+		const a = { id: exam.id, conditions: { ...conditions, aids: [...conditions.aids], format: { open: 0.6, mc: 0.3, other: 0.1 } }, skillDepths: [{ skill: "sk_a", ...depth }] };
+		const answer = profile([entry("sk_a", 3), entry("sk_b")], [a]);
+		const issues = weightsProblems({ ...answer, assessments: [{ ...a, id: "as_other" }, { ...a, id: "as_other" }] }, ["sk_a", "sk_b"], [exam]);
+		assert.match(issues.join("\n"), /"as_other" is not a listed assessment id[\s\S]*no entry for "as_final"/);
+		assert.match(weightsProblems({ ...answer, assessments: [a, a] }, ["sk_a", "sk_b"], [exam]).join("\n"), /"as_final" has more than one entry/);
+		const invalid = [
+			{ ...answer, assessments: [{ ...a, id: "as_other" }] },
+			{ ...answer, assessments: [{ ...a, skillDepths: [{ skill: "sk_unknown", ...depth }] }] },
+			{ ...answer, weights: [{ ...entry("sk_a"), depth: { ...depth, depth: "memorize" } }, entry("sk_b")] },
+			{ ...answer, conditions: { ...answer.conditions, format: { open: 1.1, mc: -0.1 } } },
+			{ ...answer, assessments: [{ ...a, conditions: { ...a.conditions, format: { open: 0.8, mc: 0.3 } } }] },
+		];
+		let turns = 0;
+		const out = await weighCourse({ ...input, assessments: [exam] }, {
+			...deps([...invalid.map((bad, i) => submit(bad, `bad${i}`)), submit(answer, "good")]),
+			onStep: () => turns++,
+		});
+		assert.equal(turns, invalid.length + 1);
+		assert.deepEqual(out, answer);
+	});
+
+	it("overrides only inside an assessment's mapped scope; an unmapped assessment gets none (CR1 S2 review, finding 2)", async () => {
+		const mapped = { id: "as_quiz", title: "Quiz", kind: "quiz" as const, topics: "", skillIds: ["sk_a"] };
+		const unmapped = { id: "as_mid", title: "Midterm", kind: "midterm" as const, topics: "", skillIds: [] };
+		const all = { id: "as_final", title: "Final", kind: "final" as const, topics: "", skillIds: [], allSkills: true as const };
+		const row = (id: string, skills: string[]) => ({ id, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: skills.map((skill) => ({ skill, ...depth })) });
+		const weights = [entry("sk_a"), entry("sk_b")];
+		const ok = profile(weights, [row(mapped.id, ["sk_a"]), row(unmapped.id, []), row(all.id, ["sk_b"])]);
+		assert.deepEqual(weightsProblems(ok, ["sk_a", "sk_b"], [mapped, unmapped, all]), []);
+		const bad = weightsProblems(profile(weights, [row(mapped.id, ["sk_b"]), row(unmapped.id, ["sk_a"]), row(all.id, [])]), ["sk_a", "sk_b"], [mapped, unmapped, all]).join("\n");
+		assert.match(bad, /as_quiz: "sk_b" is outside its scope/);
+		assert.match(bad, /as_mid: its scope is unmapped/);
+		const out = await weighCourse({ ...input, assessments: [mapped] }, deps([submit(profile(weights, [row(mapped.id, ["sk_b"])]), "outside"), submit(profile(weights, [row(mapped.id, ["sk_a"])]), "inside")]));
+		assert.deepEqual(out.assessments[0]?.skillDepths.map((d) => d.skill), ["sk_a"]);
+	});
+
+	it("the instructions read the format mix by marks and take the deepest depth the exams require (CR1 S2 review, finding 1)", async () => {
+		let system = "";
+		await weighCourse(input, deps([(context) => {
+			system = JSON.stringify(context.messages).replace(/\\"/g, "\"");
+			return submit(profile([entry("sk_a"), entry("sk_b")]), "c1");
+		}]));
+		assert.match(system, /share of the exam's marks \(or of its time when marks are not given; count question items only when neither is given\)/);
+		assert.match(system, /the class depth is the deepest one required; put a shallower requirement of one assessment in that assessment's skillDepths/);
 	});
 });
 
@@ -172,6 +238,325 @@ function approvedCourse(title: string, skillDefs: Array<{ key: string; requires?
 	const byKey = new Map(skillDefs.map((d, i) => [d.key, approved.value.skills[i]!]));
 	return { courseId: course.id, id: (key: string) => byKey.get(key)! };
 }
+
+describe("automatic exam reads", () => {
+	const configurePlanner = () => writeSettings({ agent: { models: { coursePlanner: { model: { provider: "openai", id: "fixture" } } } } });
+	const resetPlanner = () => {
+		courses.setWeighEngineForTests(null);
+		writeSettings({});
+	};
+	const stored = (courseId: string) => courseStore.getCourse(courseId)!;
+	async function settled(courseId: string): Promise<CourseRecord> {
+		for (let i = 0; i < 200 && courses.courseWeighing(courseId); i++) await delay(10);
+		assert.equal(courses.courseWeighing(courseId), false);
+		return stored(courseId);
+	}
+	const exam = (id: string, skillIds: string[]): Assessment => ({
+		id, kind: "final", title: "Final", topics: "Proofs", skillIds, source: "manual", updatedAt: new Date().toISOString(),
+	});
+	const source = { name: "Exam 2025.md", ext: ".md", kind: "text" as const, bytes: new TextEncoder().encode("Prove the lemma. Show all work.") };
+	function readySource(courseId: string) {
+		const file = materialStore.add(courseId, source);
+		materialStore.update(courseId, file.id, { status: "ready", profile: "Past exam", error: undefined });
+		return file;
+	}
+
+	it("reads the file, writes both depth layers and conditions, and preserves learner edits made while running", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Analysis", [{ key: "a" }, { key: "b" }]);
+		const [a, b] = [id("a"), id("b")];
+		const file = readySource(courseId);
+		const final = exam("as_final", [a, b]);
+		const quiz = { ...exam("as_quiz", [a]), kind: "quiz" as const, title: "Quiz" };
+		courseStore.updateCourse(courseId, { assessments: [final, quiz] });
+		const learnerDepth = { depth: "recall", source: "learner", reason: "The instructor said so", updatedAt: final.updatedAt } as const;
+		const learnerConditions = { source: "learner", minutes: 30, updatedAt: final.updatedAt } as const;
+		const answer = {
+			...profile([entry(a, 3), { ...entry(b, 2), depth: { depth: "apply", source: "estimated", reason: "Homework asks for a worked example" } }], [
+				{ id: final.id, conditions: { ...conditions, aids: [...conditions.aids], givenFormulas: ["x^2"] }, skillDepths: [{ skill: a, ...depth }, { skill: b, ...depth }] },
+				{ id: quiz.id, conditions: { source: "estimated", format: { open: 0, mc: 1 }, reason: "Similar quiz" }, skillDepths: [{ skill: a, ...depth }] },
+			]),
+			pastExams: 1,
+		};
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			return engine([
+				(context) => {
+					assert.match(JSON.stringify(context.messages), /as_final[\s\S]*scope:/);
+					return fauxAssistantMessage([fauxToolCall("material_read", { material: file.id, lines: "1-1" }, { id: "read" })], { stopReason: "toolUse" });
+				},
+				(context) => {
+					assert.match(JSON.stringify(context.messages), /Prove the lemma. Show all work/);
+					courseStore.updateCourse(courseId, {
+						skillDepths: { [a]: learnerDepth },
+						examConditions: learnerConditions,
+						skillWeights: { [a]: { w: 0, by: "learner" } },
+						assessments: [{ ...final, skillDepths: { [a]: learnerDepth } }, { ...quiz, conditions: learnerConditions }],
+					});
+					return submit(answer, "weigh");
+				},
+			]);
+		});
+
+		courses.courseView(courseId, { readOnly: true });
+		assert.equal(starts, 0);
+		courses.courseView(courseId);
+		assert.equal(courses.courseWeighing(courseId), true);
+		const result = await settled(courseId);
+		assert.equal(result.weightsError, undefined);
+		assert.equal(result.pastExams, 1);
+		assert.deepEqual(result.examConditions, learnerConditions);
+		// the learner's entry stands; the run's own result is kept under it for "Let the exams decide" (CR1 review fix 8)
+		assert.deepEqual({ ...result.skillDepths?.[a], exams: undefined }, { ...learnerDepth, exams: undefined });
+		assert.equal(result.skillDepths?.[a]?.exams?.source, "exams");
+		assert.equal(result.skillDepths?.[b]?.source, "estimated");
+		assert.deepEqual(result.skillWeights?.[a], { w: 0, by: "learner" });
+		assert.equal(result.skillWeights?.[b]?.w, 2);
+		const [savedFinal, savedQuiz] = result.assessments as Assessment[];
+		assert.deepEqual({ ...savedFinal?.skillDepths?.[a], exams: undefined }, { ...learnerDepth, exams: undefined });
+		assert.equal(savedFinal?.skillDepths?.[a]?.exams?.source, "exams");
+		assert.equal(savedFinal?.skillDepths?.[b]?.depth, "derive");
+		assert.deepEqual(savedFinal?.conditions?.givenFormulas, ["x^2"]);
+		assert.deepEqual(savedQuiz?.conditions, learnerConditions);
+		courses.courseView(courseId);
+		assert.equal(starts, 1, "writing its own overlays or preserving learner edits does not change the key");
+	});
+
+	it("runs once after material work settles, and changes to materials, skills or assessments invalidate the key", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Algebra", [{ key: "a" }, { key: "b" }]);
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			const course = stored(courseId);
+			const assessments = (course.assessments as Assessment[] | undefined)?.map(({ id: assessmentId }) => ({
+				id: assessmentId, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: [],
+			}));
+			return engine([submit(profile(course.skills.map((skill) => entry(skill)), assessments), `weigh-${starts}`)]);
+		});
+		const added = addUploadedMaterial(courseId, { name: source.name, type: "text/markdown", bytes: source.bytes });
+		assert.ok(added.ok);
+		courses.maybeWeighCourse(courseId);
+		assert.equal(starts, 0, "the still-running profile gate holds");
+		await delay(0);
+		assert.equal(starts, 1, "the material worker checks the active class when it settles");
+		const first = await settled(courseId);
+		assert.equal(first.weightsError, undefined);
+		assert.equal(first.examConditions?.source, "exams");
+		assert.ok(first.weightsKey);
+
+		courses.maybeWeighCourse(courseId);
+		assert.equal(starts, 1);
+		readySource(courseId);
+		courses.courseView(courseId);
+		const newSource = await settled(courseId);
+		assert.equal(starts, 2);
+		assert.notEqual(newSource.weightsKey, first.weightsKey);
+
+		courseStore.updateCourse(courseId, { skills: [id("a")] });
+		courses.courseView(courseId);
+		const newSkills = await settled(courseId);
+		assert.equal(starts, 3);
+		assert.notEqual(newSkills.weightsKey, newSource.weightsKey);
+
+		courseStore.updateCourse(courseId, { assessments: [exam("as_final", [id("a")])] });
+		courses.courseView(courseId);
+		const newAssessments = await settled(courseId);
+		assert.equal(starts, 4);
+		assert.notEqual(newAssessments.weightsKey, newSkills.weightsKey);
+		assert.ok(courses.startCourseWeighing(courseId).ok);
+		assert.equal((await settled(courseId)).weightsKey, newAssessments.weightsKey);
+		assert.equal(starts, 5, "an explicit read works for an already attempted key");
+	});
+
+	it("discards a reply for changed scope, then remembers a failed attempt for the new scope", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Geometry", [{ key: "a" }]);
+		const final = exam("as_final", [id("a")]);
+		courseStore.updateCourse(courseId, { assessments: [final] });
+		readySource(courseId);
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			if (starts === 2) throw new Error("fixture provider unavailable");
+			return engine([() => {
+				courseStore.updateCourse(courseId, { assessments: [{ ...final, topics: "Only definitions" }] });
+				return submit(profile([entry(id("a"))], [{ id: final.id, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: [] }]), "stale");
+			}]);
+		});
+		courses.courseView(courseId);
+		const result = await settled(courseId);
+		assert.equal(starts, 2);
+		assert.equal(result.skillDepths, undefined);
+		assert.equal(result.weightsError, "fixture provider unavailable");
+		assert.ok(result.weightsKey);
+		courses.courseView(courseId);
+		assert.equal(starts, 2);
+	});
+
+	it("keeps a learner's conditions clear and learner depths, clears emptied job overrides explicitly, filters out-of-scope ones, and stamps after held entries", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Topology", [{ key: "a" }, { key: "b" }]);
+		const [a, b] = [id("a"), id("b")];
+		readySource(courseId);
+		const past = "2026-01-01T00:00:00.000Z";
+		const future = "2099-01-01T00:00:00.000Z";
+		const job = { depth: "apply", source: "exams", reason: "Old run", updatedAt: past } as const;
+		const learner = { depth: "derive", source: "learner", reason: "Mine", updatedAt: past } as const;
+		// cleared by the learner; a job-only override map; a job override beside a learner one; a quiz whose scope narrowed to a
+		const cleared: Assessment = { ...exam("as_cleared", [a, b]), conditions: null };
+		const jobOnly: Assessment = { ...exam("as_job", [a, b]), skillDepths: { [a]: job } };
+		const mixed: Assessment = { ...exam("as_mixed", [a, b]), skillDepths: { [a]: job, [b]: learner } };
+		const narrowed: Assessment = { ...exam("as_narrow", [a]), skillDepths: { [b]: job } };
+		courseStore.updateCourse(courseId, { assessments: [cleared, jobOnly, mixed, narrowed], skillDepths: { [a]: { ...job, updatedAt: future } } });
+		const row = (assessmentId: string) => ({ id: assessmentId, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: [] });
+		courses.setWeighEngineForTests(() => engine([submit(profile([entry(a), entry(b)], [row(cleared.id), row(jobOnly.id), row(mixed.id), row(narrowed.id)]), "weigh")]));
+		courses.courseView(courseId);
+		const result = await settled(courseId);
+		assert.equal(result.weightsError, undefined);
+		const saved = new Map((result.assessments as Assessment[]).map((x) => [x.id, x]));
+		assert.equal(saved.get(cleared.id)?.conditions, null, "the learner's clear holds: no run brings conditions back (finding 4)");
+		assert.equal(saved.get(jobOnly.id)?.conditions?.source, "exams", "an assessment never cleared does get the run's conditions");
+		assert.deepEqual(saved.get(jobOnly.id)?.skillDepths, {}, "an emptied job map is written as the explicit clear");
+		assert.deepEqual(saved.get(mixed.id)?.skillDepths, { [b]: learner }, "the job's entry goes, the learner's stays");
+		assert.deepEqual(saved.get(narrowed.id)?.skillDepths, {}, "a job override outside the narrowed scope goes");
+		for (const x of saved.values()) assert.equal(Object.entries(x).some(([, v]) => v === undefined), false, `${x.id} has no own undefined field`);
+		assert.ok(result.skillDepths![a]!.updatedAt > future, "class-level stamps come after the held ones (finding 6)");
+		assert.ok(result.examConditions!.updatedAt > future);
+	});
+
+	it("filters a job override for a skill outside an assessment's scope on the server, too (finding 2)", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Number theory", [{ key: "a" }, { key: "b" }]);
+		const [a, b] = [id("a"), id("b")];
+		readySource(courseId);
+		const quiz = exam("as_quiz", [a]);
+		const open = exam("as_open", []);
+		courseStore.updateCourse(courseId, { assessments: [quiz, open] });
+		const row = (assessmentId: string, skills: string[]) => ({ id: assessmentId, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: skills.map((skill) => ({ skill, ...depth })) });
+		courses.setWeighEngineForTests(() => engine([
+			// the check sends the out-of-scope answer back; the corrected one is written
+			submit(profile([entry(a), entry(b)], [row(quiz.id, [a, b]), row(open.id, [a])]), "outside"),
+			submit(profile([entry(a), entry(b)], [row(quiz.id, [a]), row(open.id, [])]), "inside"),
+		]));
+		courses.courseView(courseId);
+		const result = await settled(courseId);
+		const saved = new Map((result.assessments as Assessment[]).map((x) => [x.id, x]));
+		assert.deepEqual(Object.keys(saved.get(quiz.id)?.skillDepths ?? {}), [a]);
+		assert.equal(saved.get(open.id)?.skillDepths, undefined);
+	});
+
+	it("skips synced-only files, reads a synced PDF's text, re-reads when a file is removed, and starts nothing on delete", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId } = approvedCourse("Optics", [{ key: "a" }]);
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			return engine([submit(profile(stored(courseId).skills.map((skill) => entry(skill))), `weigh-${starts}`)]);
+		});
+		// arrived by sync: the original lives on another device
+		const synced = readySource(courseId);
+		fs.rmSync(materialStore.filePath(courseId, synced), { force: true });
+		courses.maybeWeighCourse(courseId);
+		assert.equal(starts, 0, "nothing here to read");
+		const pdf = materialStore.add(courseId, { name: "Exam 2024.pdf", ext: ".pdf", kind: "pdf", bytes: new Uint8Array([37, 80, 68, 70]) });
+		materialStore.update(courseId, pdf.id, { status: "ready", profile: "Past exam", error: undefined });
+		fs.rmSync(materialStore.filePath(courseId, pdf), { force: true });
+		courses.maybeWeighCourse(courseId);
+		assert.equal(starts, 0, "a synced PDF without its text is not readable either");
+		fs.writeFileSync(materialStore.auxPath(courseId, pdf.id, "content.md"), "Prove the lemma.");
+		courses.maybeWeighCourse(courseId);
+		assert.equal(starts, 1, "a synced PDF with its text is");
+		await settled(courseId);
+
+		const extra = readySource(courseId);
+		courses.courseView(courseId);
+		await settled(courseId);
+		assert.equal(starts, 2);
+		removeMaterial(courseId, extra.id);
+		await delay(0);
+		assert.equal(starts, 3, "removing a file re-reads the class");
+		await settled(courseId);
+
+		readySource(courseId);
+		assert.ok(courses.deleteCourse(courseId));
+		await delay(0);
+		assert.equal(starts, 3, "deleting the class starts no read");
+		assert.equal(courses.courseWeighing(courseId), false);
+	});
+
+	it("a stale run that writes nothing still tells the page it stopped (CR1 S2 review, finding 3)", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Acoustics", [{ key: "a" }]);
+		const file = readySource(courseId);
+		const seen: boolean[] = [];
+		const stop = subscribe((event) => { if (event.type === "courses-changed") seen.push(courses.courseWeighing(courseId)); });
+		t.after(stop);
+		courses.setWeighEngineForTests(() => engine([() => {
+			// the learner removes the last file mid-run: the reply is stale and no new run starts
+			materialStore.remove(courseId, file.id);
+			return submit(profile([entry(id("a"))]), "stale");
+		}]));
+		courses.courseView(courseId);
+		const result = await settled(courseId);
+		assert.equal(result.weightsAt, undefined, "the stale reply is not written");
+		assert.equal(seen.at(-1), false, "the last notice comes after the run is gone");
+	});
+
+	it("a learner's own Read exams that went stale on a synced class is retried as asked (finding 3)", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Mechanics", [{ key: "a" }]);
+		const final = exam("as_final", [id("a")]);
+		courseStore.updateCourse(courseId, { assessments: [final] });
+		const synced = readySource(courseId);
+		fs.rmSync(materialStore.filePath(courseId, synced), { force: true });
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			const current = starts;
+			return engine([() => {
+				if (current === 1) courseStore.updateCourse(courseId, { assessments: [{ ...final, topics: "Only definitions" }] });
+				return submit(profile([entry(id("a"))], [{ id: final.id, conditions: { ...conditions, aids: [...conditions.aids] }, skillDepths: [] }]), `manual-${current}`);
+			}]);
+		});
+		assert.ok(courses.startCourseWeighing(courseId).ok);
+		const result = await settled(courseId);
+		assert.equal(starts, 2, "the stale manual run starts again, past the automatic gates");
+		assert.ok(result.weightsAt);
+		assert.equal(result.weightsError, undefined);
+	});
+
+	it("an exam-date change alone starts no re-read (finding 5); the view shows the record as the run it starts left it (finding 8)", async (t) => {
+		t.after(resetPlanner);
+		configurePlanner();
+		const { courseId, id } = approvedCourse("Statics", [{ key: "a" }]);
+		readySource(courseId);
+		let starts = 0;
+		courses.setWeighEngineForTests(() => {
+			starts++;
+			return engine([submit(profile([entry(id("a"))]), `w-${starts}`)]);
+		});
+		courses.courseView(courseId);
+		await settled(courseId);
+		courseStore.updateCourse(courseId, { examDate: "2027-01-15" });
+		courses.courseView(courseId);
+		assert.equal(starts, 1);
+		courseStore.updateCourse(courseId, { weightsError: "the last read failed", weightsKey: "older" });
+		const view = courses.courseView(courseId)!;
+		assert.equal(courses.courseWeighing(courseId), true);
+		assert.equal(view.course.weightsError, undefined);
+		await settled(courseId);
+	});
+});
 
 const patch = (courseId: string, body: unknown) =>
 	PATCH(new Request(`http://x/api/courses/${courseId}`, { method: "PATCH", body: JSON.stringify(body) }), { params: Promise.resolve({ id: courseId }) });
@@ -295,6 +680,7 @@ describe("sync: the exam date per field, the weights as one unit", () => {
 			weightsSummary: "Used one exam.",
 			weightsAt: "2026-01-02T00:00:00Z",
 			pastExams: 1,
+			weightsKey: "example-key",
 			updatedAt: "2026-01-02T00:00:00Z",
 		});
 		const renamed = course({ title: "Renamed", updatedAt: "2026-01-03T00:00:00Z" });
@@ -304,6 +690,7 @@ describe("sync: the exam date per field, the weights as one unit", () => {
 			assert.equal(out.weightsSummary, "Used one exam.");
 			assert.equal(out.weightsAt, "2026-01-02T00:00:00Z");
 			assert.equal(out.pastExams, 1, "the past-exam count moves with the weights");
+			assert.equal(out.weightsKey, "example-key", "the input key moves with the weights");
 			assert.equal(out.title, "Renamed");
 		}
 	});
@@ -468,7 +855,7 @@ describe("the exam plan on the page", () => {
 		assert.match(html, /Learn today[\s\S]*Taylor series/);
 		assert.match(html, /w3/);
 		assert.ok(html.indexOf("course-next-up") < html.indexOf("course-exam-countdown"), "Next up first, the exam beside it");
-		assert.match(html, />Weigh by exams</, "unweighed: the card holds the button");
+		assert.match(html, />Read exams</, "unweighed: the card holds the button");
 		assert.ok(!html.includes('data-testid="course-exam-date"'), "with a date set the field is a setting, not on the card");
 		assert.ok(!html.includes("reads your past exams"), "no long explainer");
 	});
@@ -528,22 +915,22 @@ describe("the exam plan on the page", () => {
 		const html = renderToStaticMarkup(<examUi.ExamPlanSection {...props({ examDate: "2026-12-12", plan: { ...basePlan, daysLeft: 29 } })} />);
 		assert.ok(!html.includes("course-exam-readiness\""), "no score");
 		assert.ok(!html.includes('role="meter"'));
-		assert.match(html, /data-testid="course-exam-readiness-prompt"[^>]*>\s*Weigh by exams to get a readiness score\./);
-		assert.match(html, />Weigh by exams</);
+		assert.match(html, /data-testid="course-exam-readiness-prompt"[^>]*>\s*Read exams to get a readiness score\./);
+		assert.match(html, />Read exams</);
 		assert.ok(!renderToStaticMarkup(<examUi.ExamPlanSection {...props({ weighing: true })} />).includes("course-exam-readiness-prompt"), "no prompt while it runs");
 	});
 
 	it("once weighed the card says so in one line and keeps no button; a failure and the spinner still show", () => {
 		const weighed = renderToStaticMarkup(<examUi.ExamPlanSection {...props({ hasWeights: true })} />);
 		assert.match(weighed, /Skills weighed by exam importance\./);
-		assert.ok(!weighed.includes("course-weigh-button"), "Weigh again is a setting");
+		assert.ok(!weighed.includes("course-weigh-button"), "Read exams again is a setting");
 		const failed = renderToStaticMarkup(<examUi.ExamPlanSection {...props({ weightsError: "out of credit (Google)" })} />);
 		// the shared error notice under the button that runs it, with Try again
-		assert.match(failed, /data-testid="course-weigh-button"[\s\S]*data-testid="course-weights-error"[\s\S]*Couldn&#x27;t weigh the exams\.[\s\S]*out of credit \(Google\)[\s\S]*>Try again</);
+		assert.match(failed, /data-testid="course-weigh-button"[\s\S]*data-testid="course-weights-error"[\s\S]*Couldn&#x27;t read the exams\.[\s\S]*out of credit \(Google\)[\s\S]*>Try again</);
 		const running = renderToStaticMarkup(<examUi.ExamPlanSection {...props({ weighing: true })} />);
 		// the running state is the button itself: spinner, present tense, disabled
 		assert.match(running, /<button[^>]*disabled=""[^>]*aria-busy="true"[^>]*data-testid="course-weighing"[^>]*>[\s\S]*Reading the exams…/);
-		// a re-weigh (Weigh again is in the side panel) keeps the last result here, said as such, and no second spinner
+		// a re-weigh (Read exams again is in the side panel) keeps the last result here, said as such, and no second spinner
 		const reweigh = renderToStaticMarkup(<examUi.ExamPlanSection {...props({ hasWeights: true, weighing: true })} />);
 		assert.match(reweigh, /the last weighing; a new one is running/);
 		assert.doesNotMatch(reweigh, /course-weighing/);
@@ -551,21 +938,21 @@ describe("the exam plan on the page", () => {
 		assert.match(noSources, /<button[^>]*disabled=""[^>]*data-testid="course-weigh-button"/);
 	});
 
-	it("the exam settings hold the date with Clear once one is set, and Weigh again with what the last weighing found", () => {
+	it("the exam settings hold the date with Clear once one is set, and Read exams again with what the last weighing found", () => {
 		const settings = (over: Record<string, unknown> = {}) => ({ courseId: "course_1", hasWeights: false, weighing: false, canWeigh: true, busy: false, onChanged: () => {}, ...over });
 		assert.equal(renderToStaticMarkup(<examUi.ExamSettings {...settings()} />), "", "no date and not weighed: nothing to set here");
 		const dated = renderToStaticMarkup(<examUi.ExamSettings {...settings({ examDate: "2026-12-12" })} />);
 		assert.match(dated, /value="2026-12-12"/);
 		assert.match(dated, /data-testid="course-exam-date-clear"/);
-		assert.ok(!dated.includes("course-weigh-button"), "Weigh by exams is on the card until weighed");
+		assert.ok(!dated.includes("course-weigh-button"), "Read exams is on the card until weighed");
 		const weighed = renderToStaticMarkup(<examUi.ExamSettings {...settings({ hasWeights: true, weightsSummary: "Used 3 past exams.", weightsAt: "2026-11-13T10:00:00Z" })} />);
-		assert.match(weighed, />Weigh again</);
+		assert.match(weighed, />Read exams again</);
 		// the date on its own line in the one date format, the finding wrapping under it (UI round 8: it was clipped)
 		assert.match(weighed, /Last weighed Fri 13 Nov( 2026)?<\/p><p class="line-clamp-3[^"]*" title="Used 3 past exams\.">Used 3 past exams\.</);
 		const reweighing = renderToStaticMarkup(<examUi.ExamSettings {...settings({ hasWeights: true, weighing: true })} />);
-		assert.match(reweighing, /<button[^>]*disabled=""[^>]*aria-busy="true"[^>]*data-testid="course-weighing"[^>]*>[\s\S]*Weighing…/);
+		assert.match(reweighing, /<button[^>]*disabled=""[^>]*aria-busy="true"[^>]*data-testid="course-weighing"[^>]*>[\s\S]*Reading the exams…/);
 		const reFailed = renderToStaticMarkup(<examUi.ExamSettings {...settings({ hasWeights: true, weightsError: "429 rate limited: the provider asks to wait 40 s" })} />);
-		assert.match(reFailed, /data-testid="course-weights-error"[\s\S]*Couldn&#x27;t weigh the exams\. The provider is busy; try again in 40 seconds\.[\s\S]*429 rate limited/);
+		assert.match(reFailed, /data-testid="course-weights-error"[\s\S]*Couldn&#x27;t read the exams\. The provider is busy; try again in 40 seconds\.[\s\S]*429 rate limited/);
 		assert.ok(!weighed.includes("course-exam-date-clear"));
 	});
 

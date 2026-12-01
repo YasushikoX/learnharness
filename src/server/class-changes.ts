@@ -2,11 +2,12 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseRecord } from "../core/contracts.ts";
 import { courseAssessments, isTombstone, readAssessmentEntries, readSelfReportEntries, sameEntry, sanitizeAssessment, sortAssessments, upsertEntry, isUpcoming, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { assessmentReadiness, classPositionOf, coveredLectures, lectureToday, positionRecord, readLectureEntries, sameLectureEntry, sanitizeClassPosition } from "../core/lectures.ts";
-import { isLessonLanguage } from "../core/language.ts";
-import { PACES, type Pace } from "../core/pace.ts";
 import { sanitizeWeights, type SkillWeights } from "../core/exam-plan.ts";
 import { mergeSkillLines } from "../core/skills.ts";
-import { CLASS_CHANGE_TOOLS, type ClassChange, type ClassFactsPort, type ClassField, type NoteFields, type SessionNotePort, type WeightEntry } from "../agent/tools/class-facts.ts";
+import { CLASS_CHANGE_TOOLS, type ClassChange, type ClassFactsPort, type FeedbackPort, type NoteFields, type WeightEntry } from "../agent/tools/class-facts.ts";
+import { FEEDBACK_APPLY_TOOL } from "../core/feedback-changes.ts";
+import { feedbackPortFor } from "./feedback-apply.ts";
+import { learnerNoteOf, sessionSettingOf, settingOf, writeLearnerNote, writeSessionSetting, writeSetting } from "./feedback-writes.ts";
 import {
 	createAssessment,
 	deleteAssessment,
@@ -20,15 +21,16 @@ import {
 	updateAssessment,
 	writeAssessmentEntries,
 } from "./assessments.ts";
-import { courseView, parseFolderField, parseTitleField, renameCourse, setCourseFolder, setCourseLanguage, setCoursePace, setCourseSkillWeights } from "./courses.ts";
+import { courseView, setCourseSkillWeights } from "./courses.ts";
 import { classLectures, createLecture, deleteLecture, lectureLinksStale, revertLectureChange, revertPositionChange, setClassPosition, updateLecture } from "./lectures.ts";
 import { getLectureNote, listLectureNotes, restoreLectureNoteFields, updateLectureNote } from "./lecture-notes.ts";
 import { stores } from "./stores.ts";
-import { addTeachingNote, heldFeedbackOf, removeTeachingNote, revertTeachingNoteChange, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNoteChangeStatus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
-import { isClassMaterial, noteModeOf, TEACHING_FEEDBACK_MARKER, type TeachingNoteChange } from "../core/class-notes.ts";
-import { isDifficulty, DIFFICULTIES } from "../core/difficulty.ts";
-import { sanitizeSkillFocus, type SkillFocusState } from "../core/skill-focus.ts";
+import { addTeachingNote, heldFeedbackOf, removeTeachingNote, revertTeachingNoteChange, setSkillFocus, teachingNoteChangeStatus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
+import { TEACHING_FEEDBACK_MARKER, type TeachingNoteChange } from "../core/class-notes.ts";
+import { sanitizeSkillFocus } from "../core/skill-focus.ts";
 import { draftRequestState, startCourseDraft, undoDraftRequest } from "./courses.ts";
+import { conditionsChangeStatus, depthChangeStatus, revertConditionsChange, revertDepthChange, setConditions, setSkillDepths } from "./class-depth.ts";
+import type { Depth } from "../core/depth.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 
 /**
@@ -43,66 +45,6 @@ type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: st
 function courseSkills(course: CourseRecord): Array<{ id: string; name: string }> {
 	const all = new Map(mergeSkillLines(stores.skillStore.readSkillLines()).map((s) => [s.id, s]));
 	return course.skills.flatMap((id) => (all.has(id) ? [{ id, name: all.get(id)!.name }] : []));
-}
-
-/** A class setting's current value, as a change records it. */
-function settingOf(course: CourseRecord, field: ClassField): string | null {
-	switch (field) {
-		case "title":
-			return course.title;
-		case "language":
-			return course.language ?? null;
-		case "pace":
-			return course.pace ?? null;
-		case "folder":
-			return course.folder ?? null;
-		// WP11
-		case "material":
-			return course.material ?? null;
-		case "difficulty":
-			return course.difficulty ?? null;
-	}
-}
-
-/** Write one class setting through the class page's own setter, with the page's own checks (review 1, finding 14: the
- *  title kept whole, no public language clear). `restore`: Undo putting back a value the page cannot set (a class that had
- *  no language stamp). */
-function writeSetting(courseId: string, field: ClassField, value: string | null, restore = false): Result<CourseRecord> {
-	const fail = (error: string): Result<CourseRecord> => ({ ok: false, status: 400, error });
-	let out: CourseRecord | null;
-	switch (field) {
-		case "title": {
-			const parsed = parseTitleField(value);
-			if (!parsed.ok) return fail(parsed.error);
-			out = renameCourse(courseId, parsed.title);
-			break;
-		}
-		case "language":
-			if (value === null && restore) out = stores.courseStore.updateCourse(courseId, { language: undefined });
-			else if (!isLessonLanguage(value)) return fail("language must be en or nb");
-			else out = setCourseLanguage(courseId, value);
-			break;
-		case "pace":
-			if (value !== null && !PACES.some((p) => p.id === value)) return fail(`pace must be ${PACES.map((p) => p.id).join(", ")}, or null for the default`);
-			out = setCoursePace(courseId, (value ?? undefined) as Pace | undefined);
-			break;
-		case "folder": {
-			const parsed = parseFolderField(value);
-			if (!parsed.ok) return fail(parsed.error);
-			out = setCourseFolder(courseId, parsed.folder);
-			break;
-		}
-		// WP11: how the class is taught (null: back to the default)
-		case "material":
-			if (value !== null && !isClassMaterial(value)) return fail("material must be reasoning, memorization or mixed, or null for the default (mixed)");
-			out = setCourseMaterial(courseId, value ?? undefined);
-			break;
-		case "difficulty":
-			if (value !== null && !isDifficulty(value)) return fail(`difficulty must be ${DIFFICULTIES.map((d) => d.id).join(", ")}, or null for the default`);
-			out = setCourseDifficulty(courseId, value ?? undefined);
-			break;
-	}
-	return out ? { ok: true, value: out } : { ok: false, status: 404, error: "Unknown course" };
 }
 
 const weightEntry = (weights: SkillWeights | undefined, id: string): WeightEntry => {
@@ -176,16 +118,28 @@ export function changeStatus(course: CourseRecord, change: ClassChange): ChangeS
 		// review 1, finding 11: while it runs, or while its proposal is the one waiting
 		case "redraft":
 			return draftRequestState(course.id, change.requestId) === "gone" ? "changed" : "applied";
+		// class redesign phase 1 (S5)
+		case "depth":
+			return depthChangeStatus(course, change);
+		case "conditions":
+			return conditionsChangeStatus(course, change);
+		// class redesign phase 1 (S4): a session's own setting, and the global profile, are read where they live
+		case "session-setting":
+			return stores.chatStore.getChat(change.chatId) && sessionSettingOf(change.chatId, change.field) === change.after ? "applied" : "changed";
+		case "profile":
+			return learnerNoteOf() === change.after ? "applied" : "changed";
 	}
 }
 
 /** The change cards of a chat, by their key: a class tool's result (its tool call id) in Short question, or (WP11) a
- *  teaching session's `class_note_save` result and a Feedback marker (its message id) in any class session. Read from the
- *  record, never from the client. A teaching session's tools write only teaching notes. */
-function changesOf(chat: { course?: { mode: string; courseId: string }; messages: readonly LhMessage[]; settings?: { heldFeedback?: unknown } }): Array<{ key: string; change: ClassChange }> {
+ *  teaching session's `class_note_save` result and a Feedback marker (its message id) in any class session; (S4) a
+ *  `feedback_apply` result in either, under its tool call id for the whole group ("Undo all") and `<id>.<n>` for each of
+ *  its changes. Read from the record, never from the client. */
+function changesOf(chat: { course?: { mode: string; courseId: string }; messages: readonly LhMessage[]; settings?: { heldFeedback?: unknown } }): Array<{ key: string; changes: ClassChange[] }> {
 	if (!chat.course) return [];
 	const ask = chat.course.mode === "ask";
-	const out: Array<{ key: string; change: ClassChange }> = [];
+	const out: Array<{ key: string; changes: ClassChange[] }> = [];
+	const isChange = (c: unknown): c is ClassChange => !!c && typeof c === "object" && typeof (c as { kind?: unknown }).kind === "string";
 	// WP11 review 1, finding 8: a Feedback held over an open question has its card (and Undo) before it is in the transcript
 	const inTranscript = new Set(chat.messages.map((m) => m.id));
 	const held = heldFeedbackOf(chat).filter((m) => !inTranscript.has(m.id));
@@ -195,26 +149,39 @@ function changesOf(chat: { course?: { mode: string; courseId: string }; messages
 		let change: ClassChange | undefined;
 		if (role === "toolResult") {
 			const r = m as unknown as ToolResultMessage;
-			if (r.isError || !CLASS_CHANGE_TOOLS.includes(r.toolName)) continue;
+			if (r.isError) continue;
+			if (r.toolName === FEEDBACK_APPLY_TOOL) {
+				const all = (r.details as { changes?: unknown } | undefined)?.changes;
+				const changes = Array.isArray(all) ? all.filter(isChange) : [];
+				if (changes.length === 0) continue;
+				out.push({ key: r.toolCallId, changes });
+				if (changes.length > 1) changes.forEach((c, i) => out.push({ key: `${r.toolCallId}.${i}`, changes: [c] }));
+				continue;
+			}
+			if (!CLASS_CHANGE_TOOLS.includes(r.toolName)) continue;
 			change = (r.details as { change?: ClassChange } | undefined)?.change;
 			if (!ask && change?.kind !== "teaching-note") continue;
 			key = r.toolCallId;
 		} else if (role === "custom" && (m as { customType?: string }).customType === TEACHING_FEEDBACK_MARKER) {
+			// a Feedback from before S4 saved its note itself (a Feedback now is applied by the tutor's feedback_apply)
 			change = ((m as { details?: unknown }).details as { change?: ClassChange } | null)?.change;
 			key = m.id;
 		}
-		if (key && change && typeof change === "object" && typeof change.kind === "string") out.push({ key, change });
+		if (key && isChange(change)) out.push({ key, changes: [change] });
 	}
 	return out;
 }
 
-/** One change card's change, read from the chat record (never from the client). */
-function changeIn(chatId: string, key: string): { courseId: string; change: ClassChange } | null {
+/** One change card's changes (a group's, or one), read from the chat record (never from the client). */
+function changeIn(chatId: string, key: string): { courseId: string; changes: ClassChange[] } | null {
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat?.course) return null;
 	const found = changesOf(chat).find((c) => c.key === key);
-	return found ? { courseId: chat.course.courseId, change: found.change } : null;
+	return found ? { courseId: chat.course.courseId, changes: found.changes } : null;
 }
+
+/** A group holds while every change in it holds. */
+const groupStatus = (course: CourseRecord, changes: readonly ClassChange[]): ChangeStatus => (changes.every((c) => changeStatus(course, c) === "applied") ? "applied" : "changed");
 
 /** GET /api/chats/[id]/class-changes: every change card's status in one request. */
 export function classChangeStatuses(chatId: string): Record<string, ChangeStatus> {
@@ -222,20 +189,59 @@ export function classChangeStatuses(chatId: string): Record<string, ChangeStatus
 	if (!chat?.course) return {};
 	const course = stores.courseStore.getCourse(chat.course.courseId);
 	const out: Record<string, ChangeStatus> = {};
-	for (const { key, change } of changesOf(chat)) out[key] = course ? changeStatus(course, change) : "changed";
+	for (const { key, changes } of changesOf(chat)) out[key] = course ? groupStatus(course, changes) : "changed";
 	return out;
 }
 
-/** Undo exactly one change a Short question card shows. Refused (409) when the class changed since: Undo never clobbers a
- *  later edit. */
+/** Undo exactly what one card shows: one change, or (S4) every change of a feedback ("Undo all"), last first. Refused
+ *  (409) when the class changed since (for a group: when any of its changes did): Undo never clobbers a later edit. */
 export function undoClassChange(chatId: string, toolCallId: string): Result<{ status: "undone" }> {
 	const found = changeIn(chatId, toolCallId);
 	if (!found) return { ok: false, status: 404, error: "No change to undo" };
-	const { courseId, change } = found;
+	const { courseId, changes } = found;
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "The class was deleted" };
-	if (changeStatus(course, change) !== "applied") return { ok: false, status: 409, error: "This was already undone or changed since" };
-	const done = { ok: true as const, value: { status: "undone" as const } };
+	if (groupStatus(course, changes) !== "applied") return { ok: false, status: 409, error: changes.length > 1 ? "Some of these were undone or changed since: undo the rest one by one" : "This was already undone or changed since" };
+	// S4 review 4: every precondition is checked before anything is written, so a group is undone whole or not at all
+	for (const change of changes) {
+		const problem = revertProblem(change);
+		if (problem) return { ok: false, ...problem };
+	}
+	let done = 0;
+	for (const change of [...changes].reverse()) {
+		const out = revertChange(courseId, change);
+		if (!out.ok) {
+			if (done === 0) return out;
+			console.error(`[chat ${chatId}] Undo all stopped after ${done} of ${changes.length}:`, out.error);
+			return { ok: false, status: out.status, error: `Undid ${done} of ${changes.length} changes; the rest could not be undone (${out.error}). Their rows show which still hold.` };
+		}
+		done++;
+	}
+	return { ok: true, value: { status: "undone" } };
+}
+
+/** What would stop one change's Undo that its status does not show (the store it lives in is gone, or the change
+ *  carries no state to go back to). Null when nothing does. */
+function revertProblem(change: ClassChange): { status: number; error: string } | null {
+	switch (change.kind) {
+		case "session-setting":
+			return stores.chatStore.getChat(change.chatId) ? null : { status: 404, error: "That session was deleted" };
+		case "note":
+			return getLectureNote(change.courseId, change.noteId) ? null : { status: 404, error: "The lecture note was deleted" };
+		case "teaching-note":
+			return change.action === "added" || change.before ? null : { status: 422, error: "This change cannot be undone" };
+		case "assessment":
+			return change.before?.legacy || change.action === "added" || change.before ? null : { status: 422, error: "This change cannot be undone" };
+		default:
+			return null;
+	}
+}
+
+/** Take one change back (the caller checked it still holds). */
+function revertChange(courseId: string, change: ClassChange): Result<null> {
+	const course = stores.courseStore.getCourse(courseId);
+	if (!course) return { ok: false, status: 404, error: "The class was deleted" };
+	const done = { ok: true as const, value: null };
 	switch (change.kind) {
 		case "self-report": {
 			const out = deleteSelfReport(courseId, change.report.id);
@@ -260,6 +266,18 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 		}
 		case "setting": {
 			const out = writeSetting(courseId, change.field, change.before, true);
+			if (!out.ok) return out;
+			// S4: the session it was said in goes back too, while it still holds what this wrote
+			const s = change.session;
+			if (s && (change.field === "pace" || change.field === "difficulty" || change.field === "language") && sessionSettingOf(s.chatId, change.field) === s.after) writeSessionSetting(s.chatId, change.field, s.before);
+			return done;
+		}
+		case "session-setting": {
+			const out = writeSessionSetting(change.chatId, change.field, change.before);
+			return out.ok ? done : out;
+		}
+		case "profile": {
+			const out = writeLearnerNote(change.before);
 			return out.ok ? done : out;
 		}
 		case "self-report-retract": {
@@ -281,6 +299,14 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 			const out = undoDraftRequest(courseId, change.requestId, change.previous);
 			return out.ok ? done : out;
 		}
+		case "depth": {
+			const out = revertDepthChange(courseId, change);
+			return out.ok ? done : out;
+		}
+		case "conditions": {
+			const out = revertConditionsChange(courseId, change);
+			return out.ok ? done : out;
+		}
 		case "assessment":
 			break;
 	}
@@ -299,6 +325,23 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 		writeAssessmentEntries(courseId, upsertEntry<AssessmentEntry>(entries, { ...before, id: change.id, updatedAt: stampAfter(change.stamp) }));
 	} else return { ok: false, status: 422, error: "This change cannot be undone" };
 	return done;
+}
+
+/** S4: the feedback port of one class chat, with Undo's own revert to take a half-written feedback back. */
+function feedbackPort(chatId: string): FeedbackPort | null {
+	return feedbackPortFor(chatId, (change) => {
+		const courseId = (change as { courseId: string }).courseId;
+		// S4 review 4: a step that cannot be taken back says why (the applier reports it, never "nothing was changed")
+		const out = revertChange(courseId, change);
+		return out.ok ? null : out.error;
+	});
+}
+
+/** S4: the feedback port of a class session (learn, practice, review, check); null for Short question (its own port
+ *  carries it), the placement test and chats outside a class. */
+export function sessionFeedbackPort(chatId: string): FeedbackPort | null {
+	const link = stores.chatStore.getChat(chatId)?.course;
+	return link && link.mode !== "ask" ? feedbackPort(chatId) : null;
 }
 
 // ─── the port Short question's tools write through ───────────────────────────
@@ -438,6 +481,23 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 			if (!out.ok) return { ok: false, error: out.error };
 			return { ok: true, change: { kind: "focus", courseId, before: out.value.before, after: out.value.after, names: Object.fromEntries(names(out.value.course)) } };
 		},
+		// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
+		setDepths: ({ skillIds, depth, assessmentId, reason }) => {
+			const edits: Record<string, Depth | null> = {};
+			for (const id of skillIds) edits[id] = depth;
+			const out = setSkillDepths(courseId, edits, { ...(assessmentId ? { assessmentId } : {}), ...(reason ? { reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, course: now, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "depth", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}), names: Object.fromEntries(names(now)) } };
+		},
+		setConditions: ({ assessmentId, edit }) => {
+			const out = setConditions(courseId, assessmentId, edit, { source: "chat", ...(edit?.reason ? { reason: edit.reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "conditions", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}) } };
+		},
+		// S4: feedback on how the class is taught, mapped to every change it implies (and the global profile)
+		...((feedback) => (feedback ? { feedback } : {}))(feedbackPort(chatId)),
 		redraft: (instruction) => {
 			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page. The card
 			// keeps the request's id and the proposal that waited before, for its Undo (review 1, finding 11)
@@ -445,22 +505,6 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 			const requestId = `rd_${crypto.randomUUID().slice(0, 12)}`;
 			const out = startCourseDraft(courseId, undefined, { request: instruction, requestId });
 			return out.ok ? { ok: true, change: { kind: "redraft", courseId, requestId, instruction, previous } } : { ok: false, error: out.error };
-		},
-	};
-}
-
-/** WP11: the port a teaching session's `class_note_save` writes through; null outside a class session that reads notes
- *  (the placement test, Short question: it has its own tools). */
-export function sessionNotePort(chatId: string): SessionNotePort | null {
-	const chat = stores.chatStore.getChat(chatId);
-	const link = chat?.course;
-	if (!link || link.mode === "ask") return null;
-	const family = noteModeOf(link.mode);
-	if (family === null || family === "all") return null;
-	return {
-		save: ({ text, onlyThisMode }) => {
-			const out = addTeachingNote(link.courseId, { text, source: "session", ...(onlyThisMode ? { mode: family } : {}), chatId });
-			return out.ok ? { ok: true, change: out.value } : { ok: false, error: out.error };
 		},
 	};
 }

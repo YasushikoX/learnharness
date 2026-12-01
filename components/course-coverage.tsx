@@ -15,7 +15,8 @@ import { ThinSelect } from "@/components/settings/controls";
  * page body provides:
  *   - DraftTerms / DraftCoverageReview: on the approval screen, each draft skill's terms; the core terms the draft leaves
  *     unassigned, each with "Assign to…" and "Exclude"; suggested duplicates side by side with their definitions and a
- *     "Same thing" action; and "Leave N terms unassigned" (approval refuses otherwise).
+ *     "Same thing" action; and "Leave N terms unassigned" (excludes them all; without it, approval keeps them unresolved
+ *     and visible — class redesign phase 1). The approval screen shows only for a draft that could not activate itself.
  *   - SkillTerms: in a skill's detail, "terms: 9 of 11 introduced, 6 checked", which opens the list with each term's
  *     state, definition and page.
  *   - CoverageSummary: class-wide, "N new terms are not assigned to a skill" and "N terms are no longer in the material"

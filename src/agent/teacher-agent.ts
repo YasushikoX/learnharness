@@ -53,7 +53,8 @@ import { paceSection, type Pace } from "../core/pace.ts";
 import { difficultySection, type Difficulty } from "../core/difficulty.ts";
 import { practiceGradeHook } from "./practice-grade.ts";
 import { lessonGradeHook } from "./lesson-grade.ts";
-import { finishGateProblem, finishGateReason } from "../core/final-problem.ts";
+import { finishGateProblem, finishGateReason, stampFinalDepth } from "../core/final-problem.ts";
+import type { Depth } from "../core/depth.ts";
 import { sourcesGateProblem, sourcesGateReason } from "../core/sources-gate.ts";
 import { giveawayOptionProblem, giveawayOptionReason } from "../core/giveaway-option.ts";
 import { makeRefusalBudget, REFUSALS_PER_GATE, REFUSALS_PER_TURN } from "./refusal-budget.ts";
@@ -367,6 +368,9 @@ export function baseAgentOptions(
 	 *  finish_lesson is refused once when a listed core term is neither introduced nor deferred; either way a clean finish
 	 *  records the lesson's coverage line. Absent: the class has no coverage, nothing is checked. */
 	lessonVocabulary?: LessonVocabulary,
+	/** A course Learn session's required depth for its skill, read live (CR1 review fix 4): stamped on the final problem
+	 *  when it is posed (core/final-problem.ts stampFinalDepth). */
+	lessonDepth?: () => Depth | undefined,
 ) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
 	// the session's conversation engine — practice rides the same
@@ -545,6 +549,14 @@ export function baseAgentOptions(
 							: null;
 						const sourcesRefused = sourcesProblem ? refuse("sources", true, sourcesGateReason(sourcesProblem)) : undefined;
 						if (sourcesRefused) return sourcesRefused;
+						// CR1 review fix 4: the final problem carries the depth it is asked at, from the moment it is posed
+						if (lessonGates && lessonDepth) {
+							try {
+								stampFinalDepth(toolCall, lessonDepth());
+							} catch {
+								/* a depth that cannot be read stamps nothing; the finish falls back to the live depth */
+							}
+						}
 					}
 					const guarded = await narrationHooks?.beforeToolCall?.(call, signal);
 					// the narration guard spends the same budget (WP6)
@@ -709,7 +721,7 @@ export function createTeacherAgent(
 	const gradeHook = ctx?.lesson ? lessonGradeHook(ctx.lesson) : undefined;
 	return baseAgentOptions("teacher", opts, Object.values(tools), ctx
 		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
-		: undefined, undefined, gradeHook, ctx?.lesson !== undefined, ctx?.lesson?.vocabulary);
+		: undefined, undefined, gradeHook, ctx?.lesson !== undefined, ctx?.lesson?.vocabulary, ctx?.lesson?.depth);
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared

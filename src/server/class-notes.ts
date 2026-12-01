@@ -10,6 +10,7 @@ import {
 	classNotesUpdate,
 	classNotesUpdateText,
 	cleanNoteText,
+	isClassMaterial,
 	knownClassNotes,
 	liveTeachingNotes,
 	noteModeOf,
@@ -31,6 +32,7 @@ import {
 export type { TeachingNoteChange } from "../core/class-notes.ts";
 import { editSkillFocus, sanitizeSkillFocus, type SkillFocusState } from "../core/skill-focus.ts";
 import { activeCompactionOf, keptIndexFor } from "../core/compaction.ts";
+import { FEEDBACK_APPLY_TOOL } from "../core/feedback-changes.ts";
 import type { Difficulty } from "../core/difficulty.ts";
 import { stores } from "./stores.ts";
 
@@ -64,14 +66,16 @@ export function parseNoteMode(raw: unknown): { ok: true; mode: TeachingNoteMode 
 	return raw === "learn" || raw === "practice" || raw === "review" ? { ok: true, mode: raw } : { ok: false, error: "mode must be learn, practice, review, or null for every session" };
 }
 
-/** WP11 review 1, finding 1: the id of the note a session's Feedback ("This class") writes, from its chat and the client's
- *  request id: a retry of the same Feedback finds the note its first attempt wrote instead of adding a second. */
+/** The id of the note a class Feedback falls back to when the tutor did not apply it (S4 review 1; WP11 review 1,
+ *  finding 1 minted it the same way): from its chat and the request id, so a second settle (or a retry) finds the note
+ *  the first wrote instead of adding another. */
 export function feedbackNoteId(chatId: string, requestId: string): string {
 	return `tn_${createHash("sha256").update(`${chatId}\n${requestId}`).digest("hex").slice(0, 12)}`;
 }
 
-/** Add a note. `id` (a Feedback's feedbackNoteId) makes it idempotent: a live note with that id, from the same chat and
- *  source, is returned as the addition again; a tombstone with it (a rolled-back attempt) is replaced. */
+/** Add a note. `id` makes it idempotent: a live note with that id, from the same chat and source, is returned as the
+ *  addition again; a tombstone with it (a rolled-back attempt) is replaced. (WP11's Feedback minted it from its request
+ *  id; since S4 the tutor applies a Feedback, and a retried Feedback is deduplicated by its marker's request id.) */
 export function addTeachingNote(courseId: string, input: { text: unknown; source: TeachingNoteSource; mode?: TeachingNoteMode | null; chatId?: string; id?: string }): Result<TeachingNoteChange> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
@@ -172,15 +176,25 @@ export function classNotesBirth(course: CourseRecord, mode: string): { section: 
 	return { section: classNotesSection({ notes, material: course.material, mode }), seen: classNotesSnapshot(notes, course.material, mode) };
 }
 
-/** A note this session wrote itself: its Feedback card's change, or a `class_note_*` tool result's. */
-function ownWrite(m: unknown): OwnNoteWrite | null {
+/** The notes this session wrote itself: its Feedback card's change (before S4), a `class_note_*` tool result's, or (S4)
+ *  the teaching-note changes of a `feedback_apply` result. */
+function ownWrite(m: unknown): OwnNoteWrite[] | null {
 	const msg = m as { role?: string; customType?: string; details?: unknown; toolName?: string; isError?: boolean } | null;
-	let change: unknown;
-	if (msg?.role === "custom" && msg.customType === TEACHING_FEEDBACK_MARKER) change = (msg.details as { change?: unknown } | null)?.change;
-	else if (msg?.role === "toolResult" && !msg.isError && typeof msg.toolName === "string" && msg.toolName.startsWith("class_note_")) change = (msg.details as { change?: unknown } | null)?.change;
-	const c = change as Partial<TeachingNoteChange> | undefined;
-	if (!c || c.kind !== "teaching-note") return null;
-	return { before: c.before ? sanitizeTeachingNote(c.before) : null, after: c.after ? sanitizeTeachingNote(c.after) : null };
+	let changes: unknown[] = [];
+	if (msg?.role === "custom" && msg.customType === TEACHING_FEEDBACK_MARKER) changes = [(msg.details as { change?: unknown } | null)?.change];
+	else if (msg?.role === "toolResult" && !msg.isError && typeof msg.toolName === "string") {
+		if (msg.toolName.startsWith("class_note_")) changes = [(msg.details as { change?: unknown } | null)?.change];
+		else if (msg.toolName === FEEDBACK_APPLY_TOOL) changes = ((all) => (Array.isArray(all) ? all : []))((msg.details as { changes?: unknown } | null)?.changes);
+	}
+	const writes = changes.flatMap((change): OwnNoteWrite[] => {
+		// S4 review 8: a material kind this session set itself is known to it (no update note echoes it back)
+		const m = change as { kind?: unknown; field?: unknown; after?: unknown } | undefined;
+		if (m?.kind === "setting" && m.field === "material") return [{ before: null, after: null, material: isClassMaterial(m.after) ? m.after : null }];
+		const c = change as Partial<TeachingNoteChange> | undefined;
+		if (!c || c.kind !== "teaching-note") return [];
+		return [{ before: c.before ? sanitizeTeachingNote(c.before) : null, after: c.after ? sanitizeTeachingNote(c.after) : null }];
+	});
+	return writes.length > 0 ? writes : null;
 }
 
 /** What the session's model still reads: after a compaction, only from its cut on (an update before it was summarized

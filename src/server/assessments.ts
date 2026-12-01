@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import type { CourseRecord, Skill, UpcomingView } from "../core/contracts.ts";
+import { applyConditionsEdit, parseConditionsEdit, type ConditionsEdit } from "../core/depth-edit.ts";
 import {
 	ASSESSMENT_KINDS,
 	ASSESSMENTS_MAX,
@@ -106,6 +107,9 @@ export interface AssessmentInput {
 	/** true: it covers every approved skill of the class (a cumulative final; WP9 review 1, finding 12), stored as a flag.
 	 *  Giving `skillIds` instead makes it a list again. */
 	allSkills?: unknown;
+	/** Class redesign phase 1: how it is sat (aids, given formulas, minutes, show work, format mix). An object with the
+	 *  fields to change (`null` clears one); `null` removes them all. A learner's own, so a job never overwrites it. */
+	conditions?: unknown;
 }
 
 /** One change to the list, as the chat cards and Undo read it. */
@@ -120,7 +124,7 @@ export interface AssessmentChange {
 	stamp: string;
 }
 
-type CheckedInput = { kind?: AssessmentKind; title?: string; date?: string | null; topics?: string; skillIds?: string[]; allSkills?: boolean };
+type CheckedInput = { kind?: AssessmentKind; title?: string; date?: string | null; topics?: string; skillIds?: string[]; allSkills?: boolean; conditions?: ConditionsEdit | null };
 
 /** Check an input's fields against the class (skills on its approved map). `partial`: only the fields present. */
 function checkInput(input: AssessmentInput, course: CourseRecord, partial: boolean): Result<CheckedInput> {
@@ -156,6 +160,14 @@ function checkInput(input: AssessmentInput, course: CourseRecord, partial: boole
 		out.skillIds = ids;
 		out.allSkills = false;
 	}
+	if (input.conditions !== undefined) {
+		if (input.conditions === null) out.conditions = null;
+		else {
+			const parsed = parseConditionsEdit(input.conditions);
+			if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
+			out.conditions = parsed.edit;
+		}
+	}
 	if (input.allSkills === false) out.allSkills = false; // on its own too: no longer cumulative (WP9 re-check 1)
 	else if (input.allSkills !== undefined) {
 		if (input.allSkills !== true) return { ok: false, status: 400, error: "allSkills must be true or false" };
@@ -172,6 +184,8 @@ const FULL = `This class already has ${ASSESSMENTS_MAX} assessments: remove one 
 
 /** A new item from checked fields. Pure. */
 function newItem(v: CheckedInput, source: AssessmentSource, cite?: string, prevStamp?: string): Assessment {
+	const updatedAt = stampAfter(prevStamp);
+	const conditions = v.conditions ? applyConditionsEdit(undefined, v.conditions, updatedAt) : undefined;
 	return {
 		id: newId(),
 		kind: v.kind!,
@@ -181,8 +195,9 @@ function newItem(v: CheckedInput, source: AssessmentSource, cite?: string, prevS
 		skillIds: v.skillIds ?? [],
 		...(v.allSkills ? { allSkills: true as const } : {}),
 		source,
-		updatedAt: stampAfter(prevStamp),
+		updatedAt,
 		...(cite ? { cite: cleanLine(cite, CITE_MAX) } : {}),
+		...(conditions ? { conditions } : {}),
 	};
 }
 
@@ -197,6 +212,12 @@ function applyInput(before: Assessment, v: CheckedInput, source: AssessmentSourc
 		source,
 		updatedAt: stampAfter(before.legacy ? undefined : before.updatedAt),
 	};
+	// a clear is stored as an explicit null (CR1 review fix 3): absence means "an older build did not keep it" in a sync
+	if (v.conditions === null) merged.conditions = null;
+	else if (v.conditions) {
+		const next = applyConditionsEdit(before.conditions ?? undefined, v.conditions, merged.updatedAt);
+		merged.conditions = next ?? null;
+	}
 	if (v.date === null) delete merged.date;
 	else if (v.date) merged.date = v.date;
 	if (v.allSkills === true) merged.allSkills = true;
@@ -634,7 +655,12 @@ export function upcomingView(course: CourseRecord, now = Date.now(), timeZone?: 
 		if (m) syllabusHint = { materialId: m.id, name: m.name };
 	}
 	return {
-		items,
+		// a cleared assessment's conditions are stored as an explicit null (the sync rule); the page reads none
+		items: items.map((a) => {
+			if (a.conditions !== null) return a;
+			const { conditions: _cleared, ...rest } = a;
+			return rest;
+		}),
 		...(next ? { nextId: next.id } : {}),
 		finding: assessmentFinding(course.id),
 		...(course.assessmentsError ? { error: course.assessmentsError } : {}),

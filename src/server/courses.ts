@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
 import type {
@@ -56,6 +57,7 @@ import { getGraph } from "../core/graph.ts";
 import {
 	applySelfReports,
 	courseProgressPercent,
+	depthShown,
 	foldSkills,
 	inCourseEvidence,
 	isKnown,
@@ -75,14 +77,15 @@ import {
 } from "../core/mastery.ts";
 import { DEFAULT_LESSON_LANGUAGE, type LessonLanguage } from "../core/language.ts";
 import { materialBlock } from "../core/materials.ts";
+import type { SkillDepths } from "../core/depth.ts";
 import { concludedProblemsOf, missesForSession, openMisses, recentSolvedForSession, type ConcludedProblem, type MissedProblem } from "../core/missed-problems.ts";
 import type { PlacementSkillInfo } from "../core/placement-frontier.ts";
-import { normalizePaceNote, type Pace } from "../core/pace.ts";
+import { classSessionPace, normalizePaceNote, type Pace } from "../core/pace.ts";
 import { resolveRoleSpec } from "../core/settings-resolution.ts";
 import { mergeSkillLines } from "../core/skills.ts";
 import { piEngineForSpec } from "../agent/models.ts";
 import { draftCourse } from "../agent/subagents/course-planner.ts";
-import { weighCourse } from "../agent/subagents/exam-weigher.ts";
+import { weighCourse, type ExamWeigherInput, type WeighedCourse } from "../agent/subagents/exam-weigher.ts";
 import { callUsage } from "../agent/subagents/extraction.ts";
 import { materialTools } from "../agent/tools/materials.ts";
 import { plannerGraphTools } from "../agent/tools/planner-graph.ts";
@@ -104,12 +107,16 @@ import {
 	type ConceptIdReader,
 } from "./course-coverage.ts";
 import { stampNewSession, titleFromPrompt } from "./chats.ts";
-import { abortAssessmentFind, allSelfReports, upcomingView } from "./assessments.ts";
-import { assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, targetDateFor, upsertEntry, type AssessmentEntry } from "../core/assessments.ts";
+import { abortAssessmentFind, allSelfReports, learnerTimeZone, stampAfter, upcomingView } from "./assessments.ts";
+import { assessmentCovers, assessmentScope, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
+import { resolveConditions, resolveDepth, type Depth, type ExamConditions, type ResolvedConditions, type ResolvedDepth } from "../core/depth.ts";
+import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
+import { emit } from "../core/events.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
-import { abortLectureLinking, classLectures, lectureLinking, maybeLinkLectures } from "./lectures.ts";
-import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
+import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
+import { skillSourcesOf } from "../core/depth-prompts.ts";
+import { listMaterials, materialsBeingRead, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { classNotesBirth } from "./class-notes.ts";
 import { focusedFirst, focusedReviewBatch, focusedSkills, sanitizeSkillFocus, skippedSkills, withoutSkipped } from "../core/skill-focus.ts";
@@ -170,7 +177,8 @@ interface EvidenceCacheState {
 }
 
 /** Bump whenever `extractChatCourseEvidence` or `ChatCourseEvidence` changes so dev hot reloads never serve stale cached extractions. */
-export const COURSE_EVIDENCE_CACHE_VERSION = 1;
+// 2: class redesign phase 1, events carry `depth`
+export const COURSE_EVIDENCE_CACHE_VERSION = 2;
 export const COURSE_EVIDENCE_CACHE_KEY = Symbol.for(`lh.courseEvidenceCache.v${COURSE_EVIDENCE_CACHE_VERSION}`);
 /** Minimum LRU capacity even for small data directories. */
 export const COURSE_EVIDENCE_CACHE_FLOOR = 1_000;
@@ -519,6 +527,72 @@ export function graphSkillLayer(): GraphSkillLayer | undefined {
  *  lessons. `ids` are the course's skills in topological order. */
 /** WP9: "Where you stand" (core/lectures.ts whereYouStand): the lecture timeline (stored, plus what the files name), the
  *  class's position, what the learner has learned of it, and the next assessment's readiness. Null before a skill map. */
+// ─── depth and exam conditions (class redesign phase 1) ─────────────────────
+
+/** The assessment a session works toward: the nearest upcoming dated one (today and later in `timeZone`, the learner's)
+ *  whose MAPPED scope holds one of its skills; with none, an UNDATED one whose mapped scope holds one ("Final exam, date
+ *  TBA": its depth overrides and conditions still apply; the first in list order). A past one, and one whose scope is not
+ *  mapped, is nobody's target. Undefined when none. */
+export function sessionTargetOf(course: CourseRecord, skillIds: readonly string[], now: number, timeZone?: string): Assessment | undefined {
+	const covering = courseAssessments(course).filter((a) => skillIds.some((id) => assessmentCovers(a, id)));
+	const dated = sortAssessments(covering.filter((a) => isUpcoming(a, now, timeZone)))[0];
+	return dated ?? covering.find((a) => a.date === undefined);
+}
+
+/** Each skill's required depth for a session: the target's override when the target covers the skill, else the
+ *  class's entry, else the default for the class's material (core/depth.ts resolveDepth). */
+export function sessionDepthsOf(course: CourseRecord, skillIds: readonly string[], target: Assessment | undefined): Map<string, ResolvedDepth> {
+	const overlay = { skillDepths: sanitizeSkillDepths(course.skillDepths), material: course.material };
+	return new Map(skillIds.map((id) => [id, resolveDepth(overlay, id, target && assessmentCovers(target, id) ? target : undefined)]));
+}
+
+/** A running session's required depth per skill, read NOW (the course record as it is at this moment): what its
+ *  finish_lesson and problem results stamp, so a depth changed mid-session tags the evidence asked after it. Empty for
+ *  the placement test (it measures at its own depths), Ask, or an unknown chat or class. */
+export function liveSessionDepths(chatId: string): Record<string, Depth> {
+	const link = stores.chatStore.getChat(chatId)?.course;
+	if (!link || link.mode === "placement" || link.mode === "ask") return {};
+	const course = stores.courseStore.getCourse(link.courseId);
+	if (!course) return {};
+	const depths = sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now(), learnerTimeZone(chatId)));
+	return Object.fromEntries([...depths].map(([id, d]) => [id, d.depth]));
+}
+
+/** The conditions a session is told, resolved PER FIELD (core/depth.ts resolveConditions, CR1 review fix 7): the
+ *  learner's own beats the exams', which beat an estimate, at either level; at one source the target's beats the
+ *  class's. Undefined when neither level sets anything (a target's `null` is a clear: only the class's apply). */
+export function sessionConditionsOf(course: CourseRecord, target: Assessment | undefined): ResolvedConditions | undefined {
+	return resolveConditions(sanitizeExamConditions(course.examConditions), sanitizeExamConditions(target?.conditions));
+}
+
+/** The exam line a session's pace reads (CR1 review fix 12): the SAME target its depth and conditions come from, dated
+ *  in the learner's time zone. An undated target sets no deadline. With no target at all, the nearest upcoming
+ *  assessment whose scope may hold one of the session's skills (one listing it, or one not mapped yet, as the old exam
+ *  date is), never an unrelated quiz. */
+export function sessionExamLine(course: CourseRecord, skillIds: readonly string[], target: Assessment | undefined, now: number, timeZone?: string): string | undefined {
+	if (target) return isUpcoming(target, now, timeZone) ? assessmentWhen(target, now, timeZone) : undefined;
+	const mayHold = courseAssessments(course).filter((a) => assessmentScope(a).kind === "unmapped" || skillIds.some((id) => assessmentCovers(a, id)));
+	return assessmentWhen(nextAssessment(mayHold, now, timeZone), now, timeZone);
+}
+
+/** Each skill's depthShown (core/mastery.ts) over every class's evidence: a skill is shared, and so is what it showed. */
+function depthsShownOf(ctx: ReadContext): Map<string, Depth> {
+	const bySkill = new Map<string, SkillEvent[]>();
+	for (const events of ctx.byCourse.values()) {
+		for (const e of events) {
+			const list = bySkill.get(e.skillId);
+			if (list) list.push(e);
+			else bySkill.set(e.skillId, [e]);
+		}
+	}
+	const out = new Map<string, Depth>();
+	for (const [id, events] of bySkill) {
+		const d = depthShown(events, id);
+		if (d) out.set(id, d);
+	}
+	return out;
+}
+
 function standingOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): CourseStandingView | null {
 	if (course.skills.length === 0) return null;
 	const lectures = classLectures(course);
@@ -649,7 +723,12 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 	if (!opts.readOnly) maybeLinkLectures(courseId);
 	const found = stores.courseStore.getCourse(courseId);
 	if (!found) return null;
-	const course = opts.readOnly ? found : healOrphanDraft(found);
+	// class redesign phase 1: a class still holding a pending draft activates it on this open
+	const opened = opts.readOnly ? found : ((healed) => (healed.draft ? (autoActivateDraft(courseId) ?? healed) : healed))(healOrphanDraft(found));
+	// after the activation, so a map activated on this open is read by "Read exams" too; the record read after it, so a
+	// run it starts (which clears the last weightsError) shows as it is (CR1 S2 review, finding 8)
+	if (!opts.readOnly) maybeWeighCourse(courseId);
+	const course = opts.readOnly ? opened : (stores.courseStore.getCourse(courseId) ?? opened);
 	const ctx: ReadContext = { ...readContext(), ...(opts.timeZone ? { timeZone: opts.timeZone } : {}) };
 	const p = partitionOf(course, ctx);
 	const learnChats = learnChatsBySkill();
@@ -657,6 +736,9 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 	const nodes = new Map(ctx.graph.nodes.map((n) => [n.id, n]));
 	const exam = examPlanOf(course, p, ctx);
 	const weights = sanitizeWeights(course.skillWeights);
+	// class redesign phase 1: the class layer of each skill's depth (the pill), and what clean answers have shown
+	const classDepths = sessionDepthsOf(course, p.order, undefined);
+	const shown = depthsShownOf(ctx);
 	const skills: CourseSkillView[] = p.order.map((id) => {
 		const skill = ctx.skills.get(id)!;
 		const s = p.states.get(id)!;
@@ -679,6 +761,8 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 			weight: weightOf(weights, id),
 			// WP11: the learner asked to focus on it, or to skip it
 			...((f) => (f ? { focus: f.state } : {}))(sanitizeSkillFocus(course.skillFocus)[id]),
+			...((d) => (d ? { depth: d } : {}))(classDepths.get(id)),
+			...((d) => (d ? { depthShown: d } : {}))(shown.get(id)),
 			...(weights?.[id] ? { weightBy: weights[id]!.by } : {}),
 			...(weights?.[id]?.reason ? { weightReason: weights[id]!.reason } : {}),
 			priority: exam.priority.get(id) ?? weightOf(weights, id),
@@ -736,7 +820,7 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 
 /** A course's language: its own stamp, else the CURRENT default language (a course made before
  *  languages has none) — unlike a lesson, whose missing stamp means English. */
-function courseLanguage(course: CourseRecord): LessonLanguage {
+export function courseLanguage(course: CourseRecord): LessonLanguage {
 	return course.language ?? stores.settingsStore.readSettings()?.general?.language ?? DEFAULT_LESSON_LANGUAGE;
 }
 
@@ -932,58 +1016,193 @@ export function courseWeighing(courseId: string): boolean {
 	return weighRuns().has(courseId);
 }
 
-/** Start the "Weigh by exams" pass. Returns at once; the run writes the weights on the record and announces it. */
+/** Start the "Read exams" pass on demand, even if the last pass used the same files. */
 export function startCourseWeighing(courseId: string): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	if (course.skills.length === 0) return { ok: false, status: 400, error: "Approve the skill map first" };
 	if (weighRuns().has(courseId)) return { ok: false, status: 409, error: "The skills are already being weighed" };
 	if (listMaterials(courseId).length === 0) return { ok: false, status: 400, error: "Add the curriculum first (past exams count most)" };
+	return { ok: true, value: launchWeigh(course) };
+}
+
+/** Tests inject the engine while using the normal submit loop and course writer. */
+let weighEngine = piEngineForSpec;
+export function setWeighEngineForTests(factory: typeof piEngineForSpec | null): void {
+	weighEngine = factory ?? piEngineForSpec;
+}
+
+function weighInput(course: CourseRecord, materials: ReturnType<typeof listMaterials>) {
+	const known = new Map(mergeSkillLines(stores.skillStore.readSkillLines()).map((skill) => [skill.id, skill]));
+	const skills = [...new Set(course.skills)].sort().flatMap((id) => {
+		const skill = known.get(id);
+		return skill ? [{ id, name: skill.name, statement: skill.statement }] : [];
+	});
+	const knownAssessments = courseAssessments(course);
+	const assessments = knownAssessments.filter((a) => !a.legacy).map(({ id, title, kind, date, topics, skillIds, allSkills, cite }) => ({
+		id, title, kind, date, topics, skillIds: [...skillIds].sort(), allSkills, cite,
+	})).sort((a, b) => a.id.localeCompare(b.id));
+	const files = [...materials].sort((a, b) => a.id.localeCompare(b.id));
+	const input: Omit<ExamWeigherInput, "materialsSection"> = {
+		title: course.title,
+		skills, assessments, language: courseLanguage(course), material: course.material,
+	};
+	// The legacy exam date is not read by the pass (no assessment entry: its sessions use the class-wide result), so it
+	// is not in the key: changing it starts no re-read (CR1 S2 review, finding 5).
+	// Exclude device paths, assessment revisions and learner/model overlays, which are outputs of this pass.
+	const key = createHash("sha256").update(JSON.stringify({
+		skills, assessments, language: input.language, material: input.material,
+		files: files.map(({ id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls }) => ({
+			id, name, kind, url, bytes, status, profile, pages, profileFromDigest, indexingCalls,
+		})),
+	})).digest("hex");
+	return { input, key, files };
+}
+
+/** The key the automatic "Read exams" run compares with `CourseRecord.weightsKey` (null: unknown class). The screenshot
+ *  kit stamps it, as it does the lecture link key, so opening a page starts no model call. */
+export function weighKeyOf(courseId: string): string | null {
+	const course = stores.courseStore.getCourse(courseId);
+	return course ? weighInput(course, listMaterials(courseId)).key : null;
+}
+
+/** Check after activation, after materials settle, or when the class page picks up changes from sync. */
+export function maybeWeighCourse(courseId: string): void {
+	const course = stores.courseStore.getCourse(courseId);
+	if (!course || course.status !== "active" || course.skills.length === 0 || courseWeighing(courseId)) return;
+	if (!resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings())) return;
+	const materials = listMaterials(courseId);
+	if (materials.length === 0 || materialsBeingRead(courseId, materials)) return;
+	const canReadSource = materials.some((m) => {
+		if ((m.kind === "pdf" || m.kind === "image") && fs.existsSync(stores.materialStore.auxPath(courseId, m.id, "content.md"))) return true;
+		return m.kind !== "image" && !m.originalElsewhere;
+	});
+	if (!canReadSource) return;
+	const snapshot = weighInput(course, materials);
+	if (snapshot.input.skills.length > 0 && snapshot.key !== course.weightsKey) launchWeigh(course, snapshot);
+}
+
+function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInput>): CourseRecord {
+	const courseId = course.id;
 	const controller = new AbortController();
 	weighRuns().set(courseId, controller);
 	const updated = stores.courseStore.updateCourse(courseId, { weightsError: undefined })!;
-	void runWeigh(courseId, controller).finally(() => weighRuns().delete(courseId));
-	return { ok: true, value: updated };
+	void runWeigh(courseId, controller, snapshot)
+		.finally(() => weighRuns().delete(courseId))
+		.then((stale) => {
+			if (stale) {
+				// an automatic run goes back through the gates; the learner's own "Read exams" is retried as asked, past the
+				// gates that hold automatic runs (a synced class whose originals live elsewhere: CR1 S2 review, finding 3)
+				if (snapshot) maybeWeighCourse(courseId);
+				else {
+					const fresh = stores.courseStore.getCourse(courseId);
+					if (fresh && fresh.skills.length > 0 && !courseWeighing(courseId) && listMaterials(courseId).length > 0) launchWeigh(fresh);
+				}
+			}
+			// a run that settles without a write (stale and not restarted, aborted) still tells the page it stopped, so it
+			// is not left on "Reading the exams…"
+			if (!courseWeighing(courseId)) emit("courses-changed", {});
+		})
+		.catch((error: unknown) => console.error(`[course ${courseId}] could not settle the exam read:`, error));
+	return updated;
 }
 
-async function runWeigh(courseId: string, controller: AbortController): Promise<void> {
-	const settle = (patch: Partial<CourseRecord>) => {
-		if (stores.courseStore.getCourse(courseId)) stores.courseStore.updateCourse(courseId, patch);
+type WeighedDepthEntry = WeighedCourse["assessments"][number]["skillDepths"][number];
+
+/** A weigher result written over a held depth map through core/depth-data.ts withJobDepths (never over a learner entry;
+ *  kept under it, for "Let the exams decide").
+ *  The run replaces the previous jobs' entries: a job entry it no longer gives (a sparse assessment override it dropped,
+ *  a skill no longer on the map) goes; learner entries stay. */
+function mergeWeighedDepths(held: SkillDepths | undefined, depths: readonly WeighedDepthEntry[], skillIds: readonly string[], updatedAt: string): SkillDepths | undefined {
+	const allowed = new Set(skillIds);
+	// the learner's entries stay, each without the previous run's result under it (this run's replaces it: CR1 review fix 8)
+	let next: SkillDepths = Object.fromEntries(
+		Object.entries(sanitizeSkillDepths(held))
+			.filter(([, d]) => d.source === "learner")
+			.map(([id, { exams: _previous, ...own }]) => [id, own]),
+	);
+	for (const source of ["exams", "estimated"] as const) {
+		const incoming = Object.fromEntries(depths.filter((d) => d.source === source && allowed.has(d.skill)).map(({ skill, depth, reason }) => [skill, { depth, reason }]));
+		next = withJobDepths(next, incoming, source, updatedAt);
+	}
+	return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/** A weigher's conditions written through core/depth-data.ts withJobConditions (a learner's stay). */
+function weighedConditions(held: unknown, { source, ...conditions }: WeighedCourse["conditions"], updatedAt: string): ExamConditions | undefined {
+	return withJobConditions(held, conditions, source, updatedAt);
+}
+
+/** Returns true when the input changed while this run was reading it. */
+async function runWeigh(courseId: string, controller: AbortController, snapshot?: ReturnType<typeof weighInput>): Promise<boolean> {
+	const automatic = snapshot !== undefined;
+	const inputChanged = (course: CourseRecord) => {
+		const materials = listMaterials(courseId);
+		return (automatic && materialsBeingRead(courseId, materials)) || weighInput(course, materials).key !== snapshot?.key;
 	};
 	try {
-		await waitForMaterials(courseId);
+		if (!snapshot) await waitForMaterials(courseId);
 		const course = stores.courseStore.getCourse(courseId);
-		if (!course || controller.signal.aborted) return;
+		if (!course || controller.signal.aborted) return false;
 		const spec = resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings());
 		if (!spec) {
-			settle({ weightsError: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
-			return;
+			stores.courseStore.updateCourse(courseId, { weightsError: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
+			return false;
 		}
-		const materials = listMaterials(courseId);
-		const materialsSection = `<curriculum>\n${materials.map((m) => materialBlock(m, stores.materialStore.filePath(courseId, m))).join("\n\n")}\n</curriculum>`;
-		const ctx = readContext();
-		const skills = course.skills
-			.map((id) => ctx.skills.get(id))
-			.filter((s): s is Skill => s !== undefined)
-			.map((s) => ({ id: s.id, name: s.name, statement: s.statement }));
-		const result = await weighCourse(
-			{ title: course.title, materialsSection, skills, language: courseLanguage(course) },
-			{
-				engine: piEngineForSpec(spec),
-				signal: controller.signal,
-				tools: materialTools({ chatId: courseId, store: stores.materialStore }),
-				onStep: () => {},
-				courseId,
-			},
-		);
+		snapshot ??= weighInput(course, listMaterials(courseId));
+		const materialsSection = `<curriculum>\n${snapshot.files.map((m) => materialBlock(m, stores.materialStore.filePath(courseId, m))).join("\n\n")}\n</curriculum>`;
+		const result = await weighCourse({ ...snapshot.input, materialsSection }, {
+			engine: weighEngine(spec),
+			signal: controller.signal,
+			tools: materialTools({ chatId: courseId, store: stores.materialStore }),
+			onStep: () => {},
+			courseId,
+		});
 		const fresh = stores.courseStore.getCourse(courseId);
-		if (!fresh) return; // deleted mid-run
-		// a hand edit made while the pass ran (or before it) stays: the pass only fills in the model's weights
-		const merged = mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills);
-		settle({ skillWeights: merged, weightsSummary: result.summary, weightsAt: new Date().toISOString(), pastExams: result.pastExams, weightsError: undefined });
+		if (!fresh || controller.signal.aborted) return false;
+		if (inputChanged(fresh)) return true;
+
+		// class-level stamps after the held ones, as an assessment's are (a clock behind a synced job entry: finding 6)
+		const updatedAt = stampAfter([sanitizeExamConditions(fresh.examConditions)?.updatedAt, ...Object.values(sanitizeSkillDepths(fresh.skillDepths)).map((d) => d.updatedAt)]
+			.reduce<string | undefined>((latest, at) => (at && (!latest || at > latest) ? at : latest), undefined));
+		const profiles = new Map(result.assessments.map((a) => [a.id, a]));
+		const assessments = Array.isArray(fresh.assessments) ? fresh.assessments.map((a) => {
+			if (!a || isTombstone(a)) return a;
+			const profile = profiles.get(a.id);
+			if (!profile) return a;
+			const stamp = stampAfter(a.updatedAt);
+			// overrides only inside the assessment's mapped scope; an unmapped one gets none (finding 2)
+			const inScope = a.allSkills ? fresh.skills : fresh.skills.filter((skill) => a.skillIds.includes(skill));
+			// an override map the run empties is written as an explicit clear ({}), so it syncs past an older build's copy
+			// that lacks the field (core/sync-merge.ts mergeAssessmentDepths)
+			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, inScope, stamp) ?? (a.skillDepths && Object.keys(a.skillDepths).length > 0 ? {} : a.skillDepths);
+			// the learner's explicit clear (`conditions: null`) is theirs: no run brings conditions back over it (finding 4)
+			const conditions = a.conditions === null ? null : weighedConditions(a.conditions, profile.conditions, stamp);
+			if ((a.conditions === null || a.conditions?.source === "learner" || isDeepStrictEqual(conditions, a.conditions)) && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
+			const { skillDepths: _held, conditions: _heldConditions, ...rest } = a;
+			return { ...rest, ...(skillDepths !== undefined ? { skillDepths } : {}), ...(conditions !== undefined ? { conditions } : {}), updatedAt: stamp };
+		}) : undefined;
+		stores.courseStore.updateCourse(courseId, {
+			skillWeights: mergeModelWeights(sanitizeWeights(fresh.skillWeights), result.weights, fresh.skills),
+			skillDepths: mergeWeighedDepths(fresh.skillDepths, result.weights.map(({ skill, depth }) => ({ skill, ...depth })), fresh.skills, updatedAt),
+			examConditions: weighedConditions(fresh.examConditions, result.conditions, updatedAt),
+			...(assessments ? { assessments } : {}),
+			weightsSummary: result.summary,
+			weightsAt: updatedAt,
+			pastExams: result.pastExams,
+			weightsKey: snapshot.key,
+			weightsError: undefined,
+		});
+		return false;
 	} catch (err) {
-		if (controller.signal.aborted) return;
-		settle({ weightsError: err instanceof Error ? err.message : String(err) });
+		const fresh = stores.courseStore.getCourse(courseId);
+		if (!fresh || controller.signal.aborted) return false;
+		if (snapshot && inputChanged(fresh)) return true;
+		stores.courseStore.updateCourse(courseId, {
+			...(snapshot ? { weightsKey: snapshot.key } : {}),
+			weightsError: err instanceof Error ? err.message : String(err),
+		});
+		return false;
 	}
 }
 
@@ -1011,25 +1230,68 @@ export function startCourseDraft(courseId: string, feedback?: string, opts: { re
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	if (draftRuns().has(courseId)) return { ok: false, status: 409, error: "The skill map is already being drafted" };
 	if (listMaterials(courseId).length === 0) return { ok: false, status: 400, error: "Add the curriculum first (PDFs, notes or links)" };
-	const request = opts.request?.trim().slice(0, 1000) || undefined;
-	const changeRequest = feedback?.trim() || (request && course.draft ? request : undefined);
-	if (changeRequest && !course.draft) return { ok: false, status: 400, error: "There is no draft to change — draft the skill map first" };
+	const fb = feedback?.trim() || undefined;
+	// class redesign phase 1: a draft activates as it lands, so "Edit map" feedback usually finds no draft to change: it
+	// re-plans the active map with the learner's words instead (WP11's request path)
+	const request = (opts.request ?? (fb && !course.draft ? fb : undefined))?.trim().slice(0, 1000) || undefined;
+	const changeRequest = (course.draft ? fb : undefined) || (request && course.draft ? request : undefined);
 	const controller = new AbortController();
 	draftRuns().set(courseId, controller);
 	if (opts.requestId) draftRequests().set(courseId, opts.requestId);
 	else draftRequests().delete(courseId);
 	const updated = stores.courseStore.updateCourse(courseId, { status: "drafting", error: undefined })!;
-	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request, opts.requestId).finally(() => {
-		// a cancelled run's slot may already hold a newer run
-		if (draftRuns().get(courseId) === controller) {
-			draftRuns().delete(courseId);
-			draftRequests().delete(courseId);
-		}
-	});
+	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request, opts.requestId)
+		.catch((error: unknown) => {
+			console.error(`[course ${courseId}] could not settle the draft:`, error);
+			return false;
+		})
+		.then((landed) => {
+			// a cancelled run's slot may already hold a newer run
+			if (draftRuns().get(courseId) === controller) {
+				draftRuns().delete(courseId);
+				draftRequests().delete(courseId);
+			}
+			// class redesign phase 1: the map activates as soon as a NEW draft lands. A failed or stopped run leaves the
+			// draft it was asked to replace pending, with its error showing (autoActivateDraft skips a draft with an error);
+			// a newer run still drafting: it waits for that one
+			if (landed) autoActivateDraft(courseId);
+		});
 	return { ok: true, value: updated };
 }
 
-async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string, requestId?: string): Promise<void> {
+/** Drafts auto-activation could not approve, by course and draft (`createdAt`): tried once per process, so a draft that
+ *  no longer fits the graph is left for the learner (its proposal and "ask for changes") instead of retried on every
+ *  read. */
+const AUTO_TRIED_KEY = Symbol.for("lh.courseAutoActivateTried");
+function autoTried(): Set<string> {
+	const g = globalThis as Record<symbol, Set<string> | undefined>;
+	g[AUTO_TRIED_KEY] ??= new Set();
+	return g[AUTO_TRIED_KEY];
+}
+
+/**
+ * Class redesign phase 1: the skill map activates on its own. A pending draft (one that just landed, or one an existing
+ * class still holds from before: activated on its next open) is approved with its unassigned core terms left unresolved
+ * (approveCourse). Nothing happens while a draft runs. A draft approval refuses (it no longer fits the graph, or its
+ * mapping cannot be read) stays pending, as before, and is not retried for the same draft. Returns the record after it.
+ */
+export function autoActivateDraft(courseId: string): CourseRecord | null {
+	const course = stores.courseStore.getCourse(courseId);
+	if (!course || !course.draft || draftRuns().has(courseId) || course.status === "drafting") return course;
+	// a re-draft that failed or was interrupted left this draft with its error: the learner asked to replace it, so it is
+	// theirs to retry or approve, never activated behind the error (a draft that lands clears the error)
+	if (course.error) return course;
+	const key = `${courseId}:${typeof course.draft.createdAt === "string" ? course.draft.createdAt : ""}`;
+	if (autoTried().has(key)) return course;
+	const approved = approveCourse(courseId);
+	if (approved.ok) return approved.value;
+	autoTried().add(key);
+	console.error(`[course ${courseId}] the skill map draft could not be activated: ${approved.error}`);
+	return stores.courseStore.getCourse(courseId);
+}
+
+/** Resolves true only when a NEW draft landed on the record (what auto-activation waits for). */
+async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string, requestId?: string): Promise<boolean> {
 	const startedAt = Date.now();
 	const steps: ReturnType<typeof callUsage>[] = [];
 	let model = "unknown";
@@ -1044,11 +1306,11 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 	try {
 		await waitForMaterials(courseId);
 		const course = stores.courseStore.getCourse(courseId);
-		if (!course || controller.signal.aborted) return;
+		if (!course || controller.signal.aborted) return false;
 		const spec = resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings());
 		if (!spec) {
-			settle({ status: course.skills.length > 0 ? "active" : "error", error: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
-			return;
+			settle({ status: course.skills.length > 0 ? "active" : course.draft ? "draft" : "error", error: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
+			return false;
 		}
 		const materials = listMaterials(courseId);
 		const materialsSection = `<curriculum>\n${materials
@@ -1113,16 +1375,19 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 			...(coverage ? { coverage } : {}),
 		};
 		// WP11 review 1, finding 11: a run cancelled by its card's Undo never lands its proposal
-		if (controller.signal.aborted) return;
+		if (controller.signal.aborted) return false;
 		const fresh = stores.courseStore.getCourse(courseId);
-		settle({ status: (fresh?.skills.length ?? 0) > 0 ? "active" : "draft", draft, error: undefined });
+		if (!fresh) return false; // deleted mid-run
+		settle({ status: fresh.skills.length > 0 ? "active" : "draft", draft, error: undefined });
+		return true;
 	} catch (err) {
-		if (controller.signal.aborted) return;
+		if (controller.signal.aborted) return false;
 		const current = stores.courseStore.getCourse(courseId);
 		settle({
 			status: (current?.skills.length ?? 0) > 0 ? "active" : current?.draft ? "draft" : "error",
 			error: err instanceof Error ? err.message : String(err),
 		});
+		return false;
 	}
 }
 
@@ -1141,12 +1406,13 @@ function readableDraft(draft: unknown): draft is CourseDraft {
 	);
 }
 
-/** Approve the pending draft. When the class glossary has core terms NOW (WP5), every one must be assigned or excluded,
- *  whether or not the draft carries a proposal (none reads as an empty mapping): otherwise approval is refused (409) and
- *  lists them, unless `leaveUnassigned` (the student's explicit "leave N terms unassigned") makes each one excluded with
- *  the reason "left out at approval". The class's earlier decisions are carried forward (core/coverage-items.ts
- *  carryForward) and the ones that could not be kept are listed on the page. A class whose glossary has no core term
- *  approves as before, its stored mapping (if any) only cleared of skills no longer in the map. */
+/** Approve the pending draft. When the class glossary has core terms NOW (WP5), the ones the draft neither assigns nor
+ *  excludes stay UNRESOLVED (class redesign phase 1: no longer a 409 gate): they show as unassigned on the class page,
+ *  for the learner to assign or exclude, and are never made exclusions the learner did not make. `leaveUnassigned` (the
+ *  student's explicit "leave N terms unassigned") still makes each one excluded with the reason "left out at approval".
+ *  The class's earlier decisions are carried forward (core/coverage-items.ts carryForward) and the ones that could not be
+ *  kept are listed on the page. A class whose glossary has no core term approves as before, its stored mapping (if any)
+ *  only cleared of skills no longer in the map. The server approves every draft as it lands (autoActivateDraft). */
 export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolean } = {}): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
@@ -1159,21 +1425,12 @@ export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolea
 	if (problems.length > 0) {
 		return { ok: false, status: 422, error: `The draft no longer fits the graph — ask for changes to re-draft it: ${problems.join("; ")}` };
 	}
-	// refused BEFORE anything is written (no silent drop in either direction); the vocabulary part never throws out of
-	// approval (WP5 review 3): a proposal that cannot be read refuses it
-	let unassigned: ReturnType<typeof draftUnassigned>;
+	// the vocabulary part never throws out of approval (WP5 review 3): a proposal that cannot be read refuses it, BEFORE
+	// anything is written
 	try {
-		unassigned = draftUnassigned(course);
+		draftUnassigned(course);
 	} catch {
 		return { ok: false, status: 409, error: "The draft's vocabulary mapping could not be read — ask for changes to re-draft it" };
-	}
-	if (unassigned.length > 0 && !opts.leaveUnassigned) {
-		const names = unassigned.slice(0, 12).map((e) => e.name).join(", ");
-		return {
-			ok: false,
-			status: 409,
-			error: `${unassigned.length} core term${unassigned.length === 1 ? " is" : "s are"} neither assigned to a skill nor excluded: ${names}${unassigned.length > 12 ? ` and ${unassigned.length - 12} more` : ""}. Assign or exclude ${unassigned.length === 1 ? "it" : "them"}, or choose "Leave ${unassigned.length} unassigned".`,
-		};
 	}
 	const now = new Date().toISOString();
 	const mint = () => `sk_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -1187,7 +1444,7 @@ export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolea
 		} catch {
 			return { ok: false, status: 409, error: "The draft's vocabulary mapping could not be read — ask for changes to re-draft it" };
 		}
-		const approved = approveCoverage(proposal, (key) => idOf[key], glossary, opts.leaveUnassigned ? leftAtApprovalReason(courseLanguage(course)) : null, now);
+		const approved = approveCoverage(proposal, (key) => idOf[key], glossary, opts.leaveUnassigned ? leftAtApprovalReason(courseLanguage(course)) : null, now, { keepUnresolved: true });
 		if (!approved.ok) return { ok: false, status: 409, error: `Core terms are unassigned: ${approved.unassigned.map((e) => e.term).join(", ")}` };
 		coverage = approved.coverage;
 	}
@@ -1207,6 +1464,7 @@ export function approveCourse(courseId: string, opts: { leaveUnassigned?: boolea
 	const updated = stores.courseStore.updateCourse(courseId, { skills: skillIds, draft: undefined, status: "active", error: undefined, skillCites: Object.keys(skillCites).length > 0 ? skillCites : undefined, ...(coverage ? { coverage } : {}) })!;
 	// WP9: place the new map's skills in the lectures (in the background; it never blocks anything)
 	maybeLinkLectures(courseId);
+	maybeWeighCourse(courseId);
 	return { ok: true, value: updated };
 }
 
@@ -1321,10 +1579,14 @@ export function createCourseSession(
 	skillId?: string,
 	/** The Learn dialog's pick (fork addition, 2026-11-09): this session's pace. Else the course's, else the global default. */
 	pace?: Pace,
-	/** A chosen set to practice (2026-11-14): learned or next-up skills, known ones too; locked skills are refused. */
+	/** A chosen set to practice (2026-11-14): any skill of the class. Class redesign phase 1: a locked skill too (what it
+	 *  builds on is advice, not a lock). */
 	skillIds?: readonly string[],
 	/** A placement RETEST (2026-11-16): only skills not learned yet or learned and due or fading before the exam. */
 	retest = false,
+	/** The learner's time zone (the request's X-LH-Time-Zone): which assessment is still upcoming today (class redesign
+	 *  phase 1, the session's target). Absent: the machine's. */
+	timeZone?: string,
 ): Result<{ id: string; title: string; prompt: string }> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
@@ -1348,8 +1610,7 @@ export function createCourseSession(
 		if (chosen.some((id) => !p.order.includes(id))) return { ok: false, status: 400, error: "A chosen skill is not in this class" };
 		const chosenSkipped = chosen.filter((id) => skipped.has(id));
 		if (chosenSkipped.length > 0) return { ok: false, status: 409, error: `Skipped in this class: ${skippedNames(chosenSkipped)}. Un-skip ${chosenSkipped.length === 1 ? "it" : "them"} first, or leave ${chosenSkipped.length === 1 ? "it" : "them"} out.` };
-		// a locked skill cannot be taught from its prerequisites: it has to be learned first
-		if (chosen.some((id) => p.locked.includes(id))) return { ok: false, status: 409, error: "A locked skill cannot be practiced — learn what it builds on first" };
+		// class redesign phase 1: a locked skill may be practiced or checked (its prerequisites are advice, not a lock)
 	}
 	// WP11 review 1, finding 10: the skills the learner asked to focus on come first in Practice all and in a review batch
 	const focused = focusedSkills(course.skillFocus);
@@ -1387,15 +1648,22 @@ export function createCourseSession(
 			break;
 		case "check":
 			if (skillId === undefined) return { ok: false, status: 400, error: "A context check needs a skill" };
-			if (!ctx.skillStates.has(skillId)) return { ok: false, status: 409, error: "Learn this skill first — a context check is for skills you already have" };
+			// CR1 review fix 9: a short check on a skill never learned (a locked one included) is allowed, as Practice is;
+			// the skip guard above still holds
 			ids = [skillId];
 			break;
 	}
 	const idSet = new Set(ids);
 	const placementWeights = mode === "placement" ? sanitizeWeights(course.skillWeights) : undefined;
 	const placementPriorities = placementWeights ? priorities(ids, (id) => ctx.skills.get(id)?.requires ?? [], placementWeights) : undefined;
+	// class redesign phase 1: each skill's required depth for the session's target (the placement test measures, at its
+	// own depths), and the target's conditions
+	const target = mode === "placement" ? undefined : sessionTargetOf(course, ids, ctx.now, timeZone);
+	const depths = mode === "placement" ? new Map<string, ResolvedDepth>() : sessionDepthsOf(course, ids, target);
+	const conditions = mode === "placement" ? undefined : sessionConditionsOf(course, target);
 	const skills = ids.map((id) => {
-		const base = sessionSkill(id, ctx);
+		const depth = depths.get(id);
+		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}), ...(mode === "check" && p.contextCheck.includes(id) ? { fromOtherClass: true } : {}) };
 		if (mode !== "placement") return base;
 		const requires = (ctx.skills.get(id)?.requires ?? []).filter((r) => idSet.has(r));
 		return {
@@ -1414,13 +1682,15 @@ export function createCourseSession(
 	// WP5: the vocabulary items this session is listed (and, for Learn, owes) are fixed now and stored with it
 	const vocabSkill = mode === "learn" || (mode === "practice" && ids.length === 1) ? ids[0] : undefined;
 	const listed = vocabSkill ? listedVocabularyFor(course, vocabSkill) : undefined;
-	const link: ChatCourseLink = { courseId, mode, skillIds: ids, ...(retest ? { retest: true } : {}), ...(listed ? { vocabulary: listed } : {}) };
+	const frozenDepths = Object.fromEntries([...depths].map(([id, d]) => [id, d.depth]));
+	const link: ChatCourseLink = { courseId, mode, skillIds: ids, ...(retest ? { retest: true } : {}), ...(listed ? { vocabulary: listed } : {}), ...(depths.size > 0 ? { depths: frozenDepths } : {}) };
 	const title = courseSessionTitle(mode, course.title, skills, retest);
 	// Learn and the placement test are conversation sessions (the teacher;
 	// the placement tester); practice and review are practice sessions.
 	const chat = stores.chatStore.createChat(title, mode === "learn" || mode === "placement" ? undefined : "practice", link);
-	// pace: the dialog's pick, else the course's default; absent, stampNewSession falls back to the global default
-	const sessionPace = pace ?? course.pace;
+	// pace: the dialog's pick, else the course's own, else a global default the learner explicitly saved (the stored
+	// record, not the factory value), else the class default (class redesign phase 1: efficient)
+	const sessionPace = classSessionPace(pace, course.pace, stores.settingsStore.readSettings()?.general?.pace);
 	// WP11: the class's own practice difficulty (absent: the global default), and its teaching notes, frozen at birth
 	const sessionDifficulty = mode === "practice" || mode === "review" || mode === "check" ? course.difficulty : undefined;
 	const classNotes = classNotesBirth(course, mode);
@@ -1433,6 +1703,8 @@ export function createCourseSession(
 			background,
 			propositions: picked.map((n) => ({ id: n.id, name: n.name, statement: n.statement })),
 			chains,
+			// the card keeps the resolved conditions themselves (not where each field came from)
+			...(conditions ? { conditions: (({ fieldSources: _sources, ...card }) => card)(conditions) } : {}),
 		}),
 	]);
 	// a course's activity order follows its sessions
@@ -1494,16 +1766,25 @@ export function courseDeletionImpact(chatIds: readonly string[]): CourseDeletion
 	return { sessions, courses, skills: skills.size };
 }
 
-/** A review or practice course session's course and skills (id + name), for
- *  the tutor's "Learn <skill>" buttons on a concluded problem. Null for any
- *  other session, or when the chat is unknown. */
-export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string }> } | null {
+/** A review or practice course session's course and skills (id + name + the class's required depth + whether it has a
+ *  review state), for the tutor's
+ *  "Learn <skill>" buttons on a concluded problem (a recall or recognize skill is offered practice later instead, class
+ *  redesign phase 1). Null for any other session, or when the chat is unknown. */
+export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string; depth?: Depth; reviewed?: true }> } | null {
 	const link = chatCourseEvidence(chatId)?.link;
 	if (!link || (link.mode !== "review" && link.mode !== "practice")) return null;
 	const graph = getGraph(stores.graphStore);
 	const nodeIds = new Set(graph.nodes.map((n) => n.id));
 	const all = allSkills(nodeIds);
-	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name }));
+	const course = stores.courseStore.getCourse(link.courseId);
+	// the same required depth the session's course section names (its target assessment's, else the class's)
+	const depths = course ? sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now(), learnerTimeZone(chatId))) : undefined;
+	// CR1 review fix 13: `reviewed` when the skill has a review state (a memory state), so the card promises Review only then
+	// (a first-ever miss creates none)
+	const states = readContext().skillStates;
+	const skills = link.skillIds
+		.filter((id) => all.has(id))
+		.map((id) => ({ id, name: all.get(id)!.name, ...(depths?.get(id) ? { depth: depths.get(id)!.depth } : {}), ...(states.has(id) ? { reviewed: true as const } : {}) }));
 	return { courseId: link.courseId, skills };
 }
 
@@ -1535,6 +1816,9 @@ export function courseForTurn(
 	/** WP5: reads a question's tags against the class's items (core/coverage-ledger.ts resolveConceptId); a tag it does
 	 *  not know is counted as unknown in the turn timeline. */
 	conceptIds?: ConceptIdReader;
+	/** Class redesign phase 1: the session's required depth per skill, read live when called (liveSessionDepths): what
+	 *  finish_lesson and `problem` stamp on their results. Absent for the placement test. */
+	depths?: () => Record<string, Depth>;
 } | undefined {
 	const link = stores.chatStore.getChat(chatId)?.course;
 	if (!link) return undefined;
@@ -1545,8 +1829,19 @@ export function courseForTurn(
 	const idSet = new Set(link.skillIds);
 	const weights = link.mode === "placement" ? sanitizeWeights(course?.skillWeights) : undefined;
 	const placementPriorities = link.mode === "placement" ? priorities(link.skillIds, (id) => ctx.skills.get(id)?.requires ?? [], weights) : undefined;
+	// class redesign phase 1: each skill's required depth and the target's conditions, read fresh every turn (a depth the
+	// learner changes reaches the running session, as the exam line does); the placement test measures at its own depths
+	const target = course && link.mode !== "placement" ? sessionTargetOf(course, link.skillIds, ctx.now, learnerTimeZone(chatId)) : undefined;
+	const depths = course && link.mode !== "placement" ? sessionDepthsOf(course, link.skillIds, target) : new Map<string, ResolvedDepth>();
+	const conditions = course && link.mode !== "placement" ? sessionConditionsOf(course, target) : undefined;
+	// the course section's one source of truth for the conditions: the target's own, else the class's, else (absent)
+	// DEFAULT_FORMAT, which the section names as the default
+	const grounding = { ...(conditions ? { conditions } : {}), ...(target ? { target: target.title } : {}) };
+	// CR1 review fix 9: a check's cross-class wording only when the skill comes from another class
+	const otherClass = link.mode === "check" && course ? new Set(partitionOf(course, ctx).contextCheck) : undefined;
 	const skills = link.skillIds.filter((id) => ctx.skills.has(id)).map((id) => {
-		const base = sessionSkill(id, ctx);
+		const depth = depths.get(id);
+		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}), ...(otherClass?.has(id) ? { fromOtherClass: true } : {}) };
 		if (link.mode !== "placement") return base;
 		const requires = (ctx.skills.get(id)?.requires ?? []).filter((r) => idSet.has(r));
 		return {
@@ -1566,10 +1861,13 @@ export function courseForTurn(
 	const refuseFinish = link.mode === "learn" && vocabSkill !== undefined && refuseFinishSetting();
 	const vocabulary = course && vocabSkill ? sessionVocabulary(course, chatId, { id: vocabSkill.id, name: vocabSkill.name }, link.mode, link.vocabulary, { refuseFinish }) : undefined;
 	const coverageParts = vocabulary ? { ...(vocabulary.lesson ? { vocabulary: vocabulary.lesson } : {}), conceptIds: vocabulary.known } : {};
+	// class redesign phase 1: where the class's files teach each skill (the section has the session read them first)
+	const sources = course && link.mode !== "placement" ? skillSourcesOf(course, lectureFiles(course.id), link.skillIds) : undefined;
+	const grounded = sources ? skills.map((s) => (sources.has(s.id) ? { ...s, sources: sources.get(s.id)! } : s)) : skills;
 	const section = coursePromptSection(
 		link.mode,
 		course?.title ?? "(deleted course)",
-		skills,
+		grounded,
 		link.retest === true,
 		missed.map((m) => ({
 			statement: m.statement,
@@ -1583,18 +1881,26 @@ export function courseForTurn(
 			date: new Date(s.at).toISOString().slice(0, 10),
 		})),
 		vocabulary?.section,
+		grounding,
 	);
 	// The exam date becomes the teacher's exam line ("12 Dec 2026, 30 days left"), read fresh every turn so a changed
 	// date, and each passing day, reach the sessions already running. The course's stored time note is no longer read.
 	// WP8: the NEXT assessment (the old exam date reads exactly as before)
-	const exam = course ? assessmentWhen(nextAssessment(courseAssessments(course), Date.now()), Date.now()) : undefined;
+	// CR1 review fix 12: the same target (and time zone) the depth and conditions above come from; the placement test,
+	// which has no target, the class's next assessment
+	const exam = !course
+		? undefined
+		: link.mode === "placement"
+			? assessmentWhen(nextAssessment(courseAssessments(course), ctx.now, learnerTimeZone(chatId)), ctx.now, learnerTimeZone(chatId))
+			: sessionExamLine(course, link.skillIds, target, ctx.now, learnerTimeZone(chatId));
 	// a lesson's one skill: the final problem is graded for it (core/final-problem.ts)
 	const lessonSkill = skills[0] ? { id: skills[0].id, name: skills[0].name } : undefined;
 	// the learned prerequisites of the lesson's skill: what its recall opener may test (core/final-problem.ts)
 	const openerSkills = link.mode === "learn" && skills[0]
 		? (ctx.skills.get(skills[0].id)?.requires ?? []).filter((r) => ctx.skillStates.has(r) && ctx.skills.has(r)).map((r) => ({ id: r, name: ctx.skills.get(r)!.name }))
 		: [];
-	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts };
+	const liveDepths = () => liveSessionDepths(chatId);
+	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts, depths: liveDepths };
 	const tags = skills.map((s) => ({ id: s.id, name: s.name }));
 	if (link.mode === "placement") {
 		const placementSkills: PlacementSkillInfo[] = skills.map((s) => ({
@@ -1605,5 +1911,5 @@ export function courseForTurn(
 		}));
 		return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, placementSkills };
 	}
-	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts };
+	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts, depths: liveDepths };
 }

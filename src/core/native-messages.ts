@@ -522,7 +522,7 @@ export function newClassNotesUpdateMarker(content: string, state: unknown): LhMa
 /** WP11: the learner's Feedback from a session (core/class-notes.ts teachingFeedbackText): a learner input the tutor
  *  answers in one line. `details` carries the words, the scope and, when it was saved to the class, the change its card
  *  shows with Undo (agent/tools/class-facts.ts ClassChange). */
-export function newTeachingFeedbackMarker(content: string, details: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; requestId?: string }): LhMarkerMessage {
+export function newTeachingFeedbackMarker(content: string, details: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; requestId?: string; fallback?: boolean; superseded?: boolean }): LhMarkerMessage {
 	return { id: newMessageId(), role: "custom", customType: "teaching-feedback", content, display: true, details, timestamp: Date.now() };
 }
 

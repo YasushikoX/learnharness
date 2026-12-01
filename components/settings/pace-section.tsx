@@ -18,11 +18,14 @@ export function PaceSection({
 	onChange: (next: GeneralSettings) => void;
 }) {
 	const current = general?.pace ?? DEFAULT_PACE;
+	// class redesign phase 1 (core/pace.ts classSessionPace): a class with no pace of its own follows a pace saved here,
+	// and starts at Efficient while none is saved
+	const classes = isPace(general?.pace) ? `classes without their own pace start here too` : `until you pick one here, classes without their own pace start at Efficient`;
 	return (
 		<SettingsGroup label="Pace" testid="group-pace">
 			<SettingsRow
 				label="Default pace"
-				hint={`${paceInfo(current).blurb}. New sessions start here; a class can set its own, and each session can change its own`}
+				hint={`${paceInfo(current).blurb}. New sessions start here; ${classes}. A class can set its own, and each session can change its own`}
 				testid="row-default-pace"
 			>
 				<ThinSelect

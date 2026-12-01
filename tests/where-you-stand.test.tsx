@@ -599,7 +599,9 @@ describe("Short question edits everything about the class", () => {
 		assert.ok(!("skill_weights_set" in classFactsTools(changes.classFactsPort(early)!)));
 		const agent = createAskAgent({ classFacts: tools }, { engine: scripted([]) });
 		assert.match(agent.state.systemPrompt, /## The rest of the class page/);
-		assert.match(agent.state.systemPrompt, /Only three things are not: deleting the class or its files, approving the skill map, and the app's Settings \(which apply to every class\)\. When asked, say where: deleting the class is "Delete class…"/);
+		assert.match(agent.state.systemPrompt, /Only three things are not: deleting the class or its files, approving the skill map, and the app's Settings \(which apply to every class\), except their general profile line through `feedback_apply` \(below\)\. /);
+		// class redesign phase 1: the map activates by itself, and Ask still cannot approve one
+		assert.match(agent.state.systemPrompt, /A new skill map becomes the class's map by itself as soon as it is drafted, so there is normally nothing to approve; you cannot approve one yourself\. When asked, say where: deleting the class is "Delete class…"/);
 		assert.doesNotMatch(agent.state.systemPrompt, /approve or re-draft the skill map/, "the old refusal of re-drafting is gone");
 	});
 

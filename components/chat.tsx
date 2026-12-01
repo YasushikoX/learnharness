@@ -153,7 +153,7 @@ import {
 import { ReadingThinkingField } from "@/components/reading-thinking";
 import { FinishLessonButton, LessonFinishedLine, courseOfView } from "@/components/lesson-finish";
 import { LessonResultCard } from "@/components/lesson-result-card";
-import { ClassChangeCard, type ClassChangeData } from "@/components/class-change-card";
+import { ClassChangeCard, FeedbackChangesCard, type ClassChangeData } from "@/components/class-change-card";
 import { SessionFeedback, TeachingFeedbackCard } from "@/components/session-feedback";
 import { CutOffReplyNotice, cutOffRecoveryDisabled, RetryOnFallback, RetryUnavailableNote, TurnErrorText } from "@/components/turn-error";
 import { ComposerEdge, ComposerToolbarSession } from "@/components/composer-edge";
@@ -2245,8 +2245,8 @@ export function Chat({
 											case "data-sketch-dispute":
 												return <SketchDisputeLine key={pi} data={part.data as { sketchId?: unknown; text?: unknown }} />;
 											case "data-teaching-feedback":
-												// WP11: the learner's Feedback, with Undo while the class still holds the note it saved
-												return <TeachingFeedbackCard key={pi} chatId={chatId} data={part.data as { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string }} />;
+												// WP11: the learner's Feedback (S4: the tutor applies it; a Feedback from before S4 keeps its note's Undo)
+												return <TeachingFeedbackCard key={pi} chatId={chatId} data={part.data as { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; fallback?: boolean }} />;
 											case "data-lesson-finished":
 												return <LessonFinishedLine key={pi} skill={lessonSkill} lesson={isLesson} request={(part.data as { request?: boolean } | null)?.request === true} />;
 											default:
@@ -2401,10 +2401,17 @@ export function Chat({
 													case "tool-class_note_save":
 													case "tool-class_note_remove":
 													case "tool-skill_focus_set":
-													case "tool-skill_map_redraft": {
+													case "tool-skill_map_redraft":
+													case "tool-skill_depth_set":
+													case "tool-assessment_conditions_set": {
 														// WP8, WP9: a Short question change, as a card with Undo; a refused call shows nothing
 														const change = (part.output as { change?: ClassChangeData } | undefined)?.change;
 														return part.state === "output-available" && change && part.toolCallId ? <ClassChangeCard key={pk} chatId={chatId} toolCallId={part.toolCallId} change={change} /> : null;
+													}
+													case "tool-feedback_apply": {
+														// class redesign phase 1 (S4): what one feedback changed, as one card ("Applied 3 changes · Undo all")
+														const changes = (part.output as { changes?: ClassChangeData[] } | undefined)?.changes;
+														return part.state === "output-available" && changes && changes.length > 0 && part.toolCallId ? <FeedbackChangesCard key={pk} chatId={chatId} toolCallId={part.toolCallId} changes={changes} /> : null;
 													}
 													case "tool-quiz":
 													case "tool-probe":
@@ -2462,7 +2469,7 @@ export function Chat({
 							    fallback. Never collapsible itself. */}
 							{/* WP11 review 1, finding 8: Feedback held for the open question's answer (not in the transcript yet) */}
 							{heldFeedback.filter((m) => !nativeMessages.some((n) => n.id === m.id)).map((m) => (
-								<TeachingFeedbackCard key={m.id} chatId={chatId} held data={{ ...(m.details as { text: string; scope: "class" | "session"; mode?: string; courseId?: string }), markerId: m.id }} />
+								<TeachingFeedbackCard key={m.id} chatId={chatId} held data={{ ...(m.details as { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown }), markerId: m.id }} />
 							))}
 							{/* Compaction (owner round 15): the same register as the
 						    thinking placeholder — a visible session-wide state while

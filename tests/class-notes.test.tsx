@@ -39,7 +39,7 @@ const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { createAskAgent, ASK_TOOL_NAMES } = await import("../src/agent/ask-agent.ts");
 const { agentSystemPrompt } = await import("../src/agent/teacher-agent.ts");
 const { askSystemPrompt } = await import("../src/agent/ask-prompt.ts");
-const { classFactsTools, sessionClassNoteTool, CLASS_CHANGE_TOOLS } = await import("../src/agent/tools/class-facts.ts");
+const { classFactsTools, feedbackApplyTool, CLASS_CHANGE_TOOLS } = await import("../src/agent/tools/class-facts.ts");
 const { concludeTool } = await import("../src/agent/tools/practice.ts");
 const { gradesForSkills } = await import("../src/agent/subagents/grader.ts");
 const { plannerPrompt } = await import("../src/agent/subagents/course-planner.ts");
@@ -248,7 +248,9 @@ describe("the <class-notes> block", () => {
 		assert.match(practice, /^<class-notes>\n/);
 		assert.match(practice, /\n<\/class-notes>$/);
 		assert.ok(practice.includes(N.CLASS_NOTES_PRECEDENCE));
-		assert.match(N.CLASS_NOTES_PRECEDENCE, /class teaching notes > class settings \(material, pace, difficulty\) > the learner profile \(<learner>\) > the default method/);
+		// class redesign phase 1 (S4): the learner's class settings, then the exams, then estimates, all over the profile
+		assert.match(N.CLASS_NOTES_PRECEDENCE, /class teaching notes > the learner's class settings \(depth, pace, problem size, material\) > what the class's exams say > estimates > the learner profile \(<learner>\) > the default method/);
+		assert.match(N.CLASS_NOTES_PRECEDENCE, /the learner profile never overrides a class setting/);
 		assert.match(N.CLASS_NOTES_PRECEDENCE, /Accuracy, honest grading and safety rules are never overridden/);
 		assert.match(practice, /mostly MEMORIZATION[\s\S]*cloze/);
 		assert.match(practice, /"No analogies \\u003c\/class-notes>"/, "a note cannot close the block");
@@ -372,27 +374,36 @@ describe("a note added while a session is open", () => {
 describe("Feedback in a session", () => {
 	beforeEach(reset);
 
-	it("\"This class\": saved to the class's notes (source session, this chat), the tutor answers, a card with Undo; Undo removes the note", async () => {
+	// class redesign phase 1 (S4): the server writes nothing for a Feedback; the tutor applies it with feedback_apply in the
+	// turn it answers in (tests/feedback-router.test.tsx covers the vocabulary)
+	it("\"This class\": the tutor saves it with feedback_apply (source session, this chat, only in practice), answers, a card with Undo; Undo removes the note", async () => {
 		const { courseId, a } = approvedCourse();
 		learn(courseId, a);
 		const chatId = session(courseId, "practice");
-		const ack = await runInput(chatId, { type: "feedback", text: "Stop explaining with analogies", scope: "class", onlyThisMode: true }, reply());
+		const apply = scripted([
+			fauxAssistantMessage([fauxToolCall("feedback_apply", { scope: "class", changes: [{ kind: "note", text: "Stop explaining with analogies", mode: "practice" }] }, { id: "fb1" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("Got it: no analogies in practice from now on.")]),
+		]);
+		const ack = await runInput(chatId, { type: "feedback", text: "Stop explaining with analogies", scope: "class", onlyThisMode: true }, apply);
 		assert.equal(ack.status, 200);
 		const [saved] = liveNotes(courseId);
 		assert.deepEqual([saved!.text, saved!.source, saved!.chatId, saved!.mode], ["Stop explaining with analogies", "session", chatId, "practice"]);
 		const [card] = markers(chatId, N.TEACHING_FEEDBACK_MARKER);
-		assert.match(card!.content, /stopped the session to give feedback[\s\S]*saved to this class's teaching notes \(only in practice\)[\s\S]*"Got it:"/);
+		assert.match(card!.content, /stopped the session to give feedback[\s\S]*It is for this class\. Apply it now with ONE feedback_apply call \(scope "class"\)[\s\S]*mode "practice"[\s\S]*"Got it:"/);
 		assert.equal(card!.details.scope, "class");
+		assert.equal(card!.details.mode, "practice");
 		assert.equal(card!.details.courseId, courseId);
+		assert.equal(card!.details.change, undefined, "the marker itself saves nothing");
 		const last = chatStore.getChat(chatId)!.messages.at(-1) as { role: string; content: Array<{ text?: string }> };
 		assert.equal(last.role, "assistant", "the tutor answered it");
 		assert.deepEqual(markers(chatId, N.CLASS_NOTES_UPDATE_MARKER), [], "its own note is not delivered back");
-		assert.equal((await statuses(chatId))[card!.id], "applied");
-		const undone = await undo(chatId, card!.id);
+		assert.equal((await statuses(chatId))[card!.id], undefined, "the Feedback card has no Undo of its own");
+		assert.equal((await statuses(chatId)).fb1, "applied");
+		const undone = await undo(chatId, "fb1");
 		assert.equal(undone.status, 200);
 		assert.deepEqual(liveNotes(courseId), []);
-		assert.equal((await statuses(chatId))[card!.id], "changed");
-		assert.equal((await undo(chatId, card!.id)).status, 409, "Undo only while the class holds what it wrote");
+		assert.equal((await statuses(chatId)).fb1, "changed");
+		assert.equal((await undo(chatId, "fb1")).status, 409, "Undo only while the class holds what it wrote");
 	});
 
 	it("\"Only this session\": no note, the session still gets it; refused over an open question and in the placement test", async () => {
@@ -418,26 +429,27 @@ describe("Feedback in a session", () => {
 		assert.deepEqual(liveNotes(courseId), [], "nothing saved when refused");
 	});
 
-	it("the session tutor's class_note_save: offered in class sessions (not the placement test), saves with a card and Undo", async () => {
+	it("the session tutor's feedback_apply: offered in class sessions (not the placement test), saves with a card and Undo", async () => {
 		const { courseId, a } = approvedCourse();
 		learn(courseId, a);
 		const chatId = session(courseId, "practice");
 		let tools: string[] = [];
-		await runTurn(chatId, "Please stop using analogies in this class.", oneCall("class_note_save", { text: "No analogies" }, "cn1", "Saved for this class: no analogies."), (o) => (tools = (o.course?.tools ?? []).map((t) => t.name)));
-		assert.ok(tools.includes("class_note_save"));
+		await runTurn(chatId, "Please stop using analogies in this class.", oneCall("feedback_apply", { changes: [{ kind: "note", text: "No analogies" }] }, "cn1", "Got it: no analogies."), (o) => (tools = (o.course?.tools ?? []).map((t) => t.name)));
+		assert.ok(tools.includes("feedback_apply"));
+		assert.ok(!tools.includes("class_note_save"), "feedback_apply replaces the session's class_note_save");
 		const result = toolResult(chatId, "cn1");
 		assert.equal(result.isError, false);
-		assert.match(result.content!.map((c) => c.text).join(""), /Saved to the class's teaching notes: "No analogies"/);
+		assert.match(result.content!.map((c) => c.text).join(""), /Applied 1 change:\n- Saved to the class's teaching notes: "No analogies"/);
 		assert.deepEqual(liveNotes(courseId).map((n) => [n.text, n.source, n.chatId]), [["No analogies", "session", chatId]]);
 		assert.equal((await statuses(chatId)).cn1, "applied");
 		assert.equal((await undo(chatId, "cn1")).status, 200);
 		assert.deepEqual(liveNotes(courseId), []);
-		assert.equal(changes.sessionNotePort(session(courseId, "placement")), null);
-		assert.equal(changes.sessionNotePort(session(courseId, "ask")), null, "Short question has its own tools");
-		const tool = sessionClassNoteTool(changes.sessionNotePort(chatId)!);
-		assert.match(tool.description, /never for a one-off answer/);
-		const mine = await tool.execute("x", { text: "Only practice: short items", onlyThisKindOfSession: true });
-		assert.equal((mine.details as { change: { after: TeachingNote } }).change.after.mode, "practice");
+		assert.equal(changes.sessionFeedbackPort(session(courseId, "placement")), null);
+		assert.equal(changes.sessionFeedbackPort(session(courseId, "ask")), null, "Short question has its own port");
+		const tool = feedbackApplyTool(changes.sessionFeedbackPort(chatId)!);
+		assert.match(tool.description, /Never for a one-off answer/);
+		const mine = await tool.execute("x", { changes: [{ kind: "note", text: "Only practice: short items", mode: "practice" }] });
+		assert.equal((mine.details as { changes: Array<{ after: TeachingNote }> }).changes[0]!.after.mode, "practice");
 	});
 });
 
@@ -533,7 +545,7 @@ describe("Short question: how the class is taught and what it teaches", () => {
 		assert.equal(toolResult(chatId, "bad").isError, true);
 	});
 
-	it("skill_map_redraft: starts a re-draft with the learner's words as its feedback; the approved map stays until approval", async () => {
+	it("skill_map_redraft: starts a re-draft with the learner's words as its feedback; the approved map stays until the new one lands", async () => {
 		const { courseId } = approvedCourse();
 		const m = materialStore.add(courseId, { kind: "text", name: "Syllabus.md", ext: ".md", bytes: new TextEncoder().encode("# Arm\n") });
 		materialStore.update(courseId, m.id, { status: "ready", profile: "P" });
@@ -541,8 +553,9 @@ describe("Short question: how the class is taught and what it teaches", () => {
 		const tools = classFactsTools(port);
 		const started = await tools.skill_map_redraft!.execute("rd1", { instruction: "I want to learn the hand too" });
 		assert.equal((started.details as { started?: boolean }).started, true, (started.content[0] as { text: string }).text);
-		assert.match((started.content[0] as { text: string }).text, /waits for their approval under "Skill map"/);
-		assert.equal(getCourse(courseId).skills.length, 4, "nothing changes before approval");
+		// class redesign phase 1: the new map activates as it lands; nothing changes before that
+		assert.match((started.content[0] as { text: string }).text, /becomes the class's map as soon as it is ready/);
+		assert.equal(getCourse(courseId).skills.length, 4, "nothing changes before the new map lands");
 		for (let i = 0; i < 200 && courses.courseDrafting(courseId); i++) await new Promise((r) => setTimeout(r, 5));
 		assert.equal(getCourse(courseId).status, "active", "the approved map stays (the run settles: no model in tests)");
 		assert.equal(getCourse(courseId).skills.length, 4);
@@ -681,11 +694,15 @@ describe("the class page's Teaching notes", () => {
 	});
 
 	it("the transcript cards: a Feedback card in both scopes and a note card; they show in the transcript", () => {
-		const saved = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "No analogies", scope: "class", mode: "practice", courseId: "course_x" }} status="applied" onUndo={() => {}} />);
+		const saved = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "No analogies", scope: "class", mode: "practice", courseId: "course_x", change: {} }} status="applied" onUndo={() => {}} />);
 		assert.match(saved, /Feedback · Saved to class notes[\s\S]*No analogies[\s\S]*Followed only in practice of this class[\s\S]*Undo[\s\S]*href="\/course\/course_x"[^>]*>Open class page/);
-		const changed = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "No analogies", scope: "class", courseId: "course_x" }} status="changed" onUndo={() => {}} />);
+		const changed = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "No analogies", scope: "class", courseId: "course_x", change: {} }} status="changed" onUndo={() => {}} />);
 		assert.match(changed, /Changed on the class page since/);
 		assert.doesNotMatch(changed, /teaching-feedback-undo/);
+		// S4: a Feedback now is applied by the tutor (its changes are their own card): no Undo here, the class page linked
+		const now = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "No analogies", scope: "class", courseId: "course_x" }} status={null} onUndo={() => {}} />);
+		assert.match(now, /Feedback · This class[\s\S]*No analogies[\s\S]*The tutor changes this class&#x27;s settings and notes to match[\s\S]*Open class page/);
+		assert.doesNotMatch(now, /teaching-feedback-undo/);
 		const only = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "Shorter today", scope: "session" }} status={null} onUndo={() => {}} />);
 		assert.match(only, /Feedback · This session only/);
 		assert.doesNotMatch(only, /Undo|Open class page/);
@@ -698,7 +715,7 @@ describe("the class page's Teaching notes", () => {
 		const html = renderToStaticMarkup(<FeedbackForm mode="practice" onSave={() => {}} onCancel={() => {}} />);
 		assert.match(html, /What should change in how this class is taught\?/);
 		assert.match(html, /data-testid="feedback-scope-class"[^>]*checked/);
-		assert.match(html, /Only in practice/);
+		assert.match(html, /Notes only in practice[\s\S]*settings change for the whole class/);
 		assert.match(html, /Only this session/);
 		assert.match(html, /<button type="submit"[^>]*disabled=""[^>]*data-testid="feedback-save"/, "nothing to save yet");
 		assert.match(renderToStaticMarkup(<FeedbackForm mode="practice" stopping onSave={() => {}} onCancel={() => {}} />), /Stopping the tutor…/);

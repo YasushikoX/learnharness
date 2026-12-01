@@ -566,7 +566,9 @@ describe("course sessions (core/course-session.ts)", () => {
 		assert.equal(session.courseFirstMessage("practice", "Calc", [{ name: "A", statement: "x" }, { name: "B", statement: "y" }], "nb"), "Øv på: A, B");
 		assert.equal(session.courseFirstMessage("review", "Calc", [], "nb"), "Repeter ferdighetene mine som skal repeteres nå");
 		assert.equal(session.courseFirstMessage("placement", "Calc", [], "nb"), "Nivåtest for Calc");
-		assert.match(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Gjør a" }], "nb"), /^Jeg kan dette fra et annet kurs\. Sjekk at jeg kan bruke det i Calc: Gjør a$/);
+		assert.match(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Gjør a", fromOtherClass: true }], "nb"), /^Jeg kan dette fra et annet kurs\. Sjekk at jeg kan bruke det i Calc: Gjør a$/);
+		// CR1 review fix 9: the cross-class words only when the skill comes from another class
+		assert.equal(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Do a" }]), "Give me a short check on this in Calc: Do a");
 	});
 
 	it("the prompt section: Learn targets one skill and finishes; practice modes carry the tagging law; the placement test grades", () => {
@@ -730,7 +732,8 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.equal(learn.value.prompt, "I want to learn to: Do b");
 		const record = chatStore.getChat(learn.value.id)!;
 		assert.equal(record.kind, undefined, "Learn is a teach session");
-		assert.deepEqual(record.course, { courseId, mode: "learn", skillIds: [b] });
+		// class redesign phase 1: the lesson's required depth is frozen on the link (no class entry, mixed material: apply)
+		assert.deepEqual(record.course, { courseId, mode: "learn", skillIds: [b], depths: { [b]: "apply" } });
 		assert.equal(record.messages.length, 1);
 		const marker = record.messages[0] as unknown as { customType: string; content: string };
 		assert.equal(marker.customType, "graph-context");
@@ -919,13 +922,13 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.deepEqual(chatStore.getChat(known.value.id)!.course!.skillIds, [b]);
 	});
 
-	it("a chosen set refuses a locked skill, a stranger, an empty choice and any mode but practice", async () => {
+	it("a chosen set takes a locked skill (class redesign phase 1); it refuses a stranger, an empty choice and any mode but practice", async () => {
 		const { courseId, a, b } = approvedCourse();
-		// nothing learned yet: A is next up, B and C are locked
+		// nothing learned yet: A is next up, B and C are locked; what B builds on is advice, not a lock
 		const locked = courses.createCourseSession(courseId, "practice", undefined, undefined, [a, b]);
-		assert.ok(!locked.ok);
-		assert.equal(locked.status, 409);
-		assert.match(locked.error, /locked/);
+		assert.ok(locked.ok, "a locked skill may be practiced");
+		assert.deepEqual([...chatStore.getChat(locked.value.id)!.course!.skillIds].sort(), [a, b].sort());
+		assert.ok(courses.createCourseSession(courseId, "practice", b).ok, "and practiced alone");
 		const stranger = courses.createCourseSession(courseId, "practice", undefined, undefined, ["sk_nope"]);
 		assert.ok(!stranger.ok);
 		assert.equal(stranger.status, 400);
@@ -984,8 +987,11 @@ describe("the course service (src/server/courses.ts)", () => {
 		chatStore.deleteChat(placement.value.id);
 
 		assert.equal(courses.createCourseSession(second.id, "check").ok, false, "a check needs a skill");
+		// CR1 review fix 9: a short check on a skill never learned is allowed (without the cross-class wording)
 		const unlearned = courses.createCourseSession(second.id, "check", d);
-		assert.ok(!unlearned.ok && unlearned.status === 409, "only for skills the learner has");
+		assert.ok(unlearned.ok, !unlearned.ok ? unlearned.error : "");
+		assert.doesNotMatch(unlearned.value.prompt, /another course/);
+		chatStore.deleteChat(unlearned.value.id);
 		const check = courses.createCourseSession(second.id, "check", a);
 		assert.ok(check.ok);
 		assert.equal(check.value.title, "Context check: A");
@@ -1094,14 +1100,17 @@ describe("the course service (src/server/courses.ts)", () => {
 		assert.equal(courses.courseForTurn(plain.id), undefined);
 	});
 
-	it("drafting refuses without curriculum, and a change request needs a draft", () => {
+	it("drafting refuses without curriculum; feedback with no draft waiting re-plans with the learner's words (class redesign phase 1)", async () => {
 		const course = courseStore.createCourse("Empty");
 		const none = courses.startCourseDraft(course.id);
 		assert.ok(!none.ok && none.status === 400);
 		materialStore.add(course.id, { kind: "text", name: "c.md", ext: ".md", bytes: new TextEncoder().encode("# C") });
 		materialStore.update(course.id, materialStore.list(course.id)[0]!.id, { status: "ready", profile: "P" });
+		// a draft activates as it lands, so "Edit map" feedback usually finds none: it starts a re-plan instead of a 400
 		const feedback = courses.startCourseDraft(course.id, "split it");
-		assert.ok(!feedback.ok && feedback.status === 400);
+		assert.ok(feedback.ok, "feedback without a draft is a request");
+		for (let i = 0; i < 200 && courses.courseDrafting(course.id); i++) await new Promise((r) => setTimeout(r, 5));
+		assert.equal(courses.courseDrafting(course.id), false, "the run settles (no model in tests)");
 		assert.ok(!courses.startCourseDraft("course_nope").ok);
 	});
 
@@ -1591,6 +1600,8 @@ describe("the UI", () => {
 		assert.match(html, /Requires Gammel ferdighet/);
 		assert.match(html, /rests on 1 proposition you have learned/);
 		assert.match(html, /data-testid="draft-approve"/);
+		// class redesign phase 1: only a draft that could not activate itself reaches the page, and it says so
+		assert.match(html, /data-testid="draft-not-activated"[^>]*>This map could not become the class&#x27;s map on its own/);
 		assert.doesNotMatch(html, /data-testid="course-map"/);
 	});
 

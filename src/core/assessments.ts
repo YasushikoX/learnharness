@@ -17,8 +17,13 @@
  * THE NEXT ASSESSMENT is the nearest one with a date today or later (`nextAssessment`). The countdown, readiness, the
  * forecast, the Today list, the sidebar's days column and the teacher's exam line read it instead of `examDate`. Its
  * skills, when mapped, come first in Next up (core/exam-plan.ts orderNextUp), and every skill's review is timed for the
- * nearest dated assessment that covers it (`targetDateFor`: one that lists it, or one that lists no skills at all, as
- * the old exam date did).
+ * nearest dated assessment that may cover it (`targetDateFor`: one that lists it, or one whose scope is not mapped yet,
+ * as the old exam date's is).
+ *
+ * SCOPE (class redesign phase 1, `assessmentScope`): `allSkills` = every skill; listed skills = those; no skills and no
+ * `allSkills` = "scope not mapped", NEVER the whole course. Only review timing reads an unmapped one as possibly holding a
+ * skill; everything that decides what an assessment covers (its depth target, its conditions for a session, focus,
+ * readiness) leaves it out.
  *
  * SYNC. Both lists merge per item by id, the later `updatedAt` winning (`mergeEntries`); a deletion is a TOMBSTONE
  * (`{ id, deleted: true, updatedAt }`) kept in the list, so it survives a merge with a device that still has the item.
@@ -28,6 +33,8 @@
  * in keeps them. Their effect on understanding is one rule in core/mastery.ts (applySelfReports).
  */
 
+import type { ExamConditions, SkillDepths } from "./depth.ts";
+import { sanitizeExamConditions, sanitizeSkillDepths } from "./depth-data.ts";
 import { daysUntil, examDateLabel, parseExamDate } from "./exam-plan.ts";
 import type { ProposedLecture } from "./lectures.ts";
 
@@ -58,6 +65,15 @@ export interface Assessment {
 	cite?: string;
 	/** The old `examDate`, read as an item (never stored in the list). */
 	legacy?: true;
+	/** Class redesign phase 1 (core/depth.ts): sparse per-skill depth overrides for THIS assessment ("recall on the
+	 *  quiz, derive on the final"). */
+	skillDepths?: SkillDepths;
+	/** Class redesign phase 1: how this assessment is sat (aids, given formulas, minutes, show work, format mix).
+	 *
+	 *  CLEAR SENTINELS (sync): an older build rebuilds assessments from a field allowlist and drops both fields, so a
+	 *  missing field reads as "unchanged" in a sync (core/sync-merge.ts). An explicit clear is stored: `skillDepths: {}`
+	 *  (no overrides any more) and `conditions: null` (none of its own: the class-wide ones apply). */
+	conditions?: ExamConditions | null;
 }
 
 /** A deleted item: kept in the list so the deletion survives a sync. */
@@ -149,6 +165,10 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 	const date = raw.date === undefined ? undefined : parseExamDate(raw.date);
 	const source: AssessmentSource = raw.source === "syllabus" || raw.source === "chat" ? raw.source : "manual";
 	const cite = cleanLine(raw.cite, CITE_MAX);
+	// class redesign phase 1: the sparse depth overrides and how it is sat (core/depth-data.ts)
+	// (an empty map and a null are explicit clears, kept so the clear syncs past an older build's copy; see Assessment)
+	const skillDepths = sanitizeSkillDepths(raw.skillDepths);
+	const conditions = raw.conditions === null ? null : sanitizeExamConditions(raw.conditions);
 	return {
 		id: raw.id,
 		kind,
@@ -160,6 +180,8 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 		source,
 		updatedAt: raw.updatedAt,
 		...(cite ? { cite } : {}),
+		...(Object.keys(skillDepths).length > 0 || isObj(raw.skillDepths) ? { skillDepths } : {}),
+		...(conditions || raw.conditions === null ? { conditions } : {}),
 	};
 }
 
@@ -167,6 +189,20 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
  *  Pure. */
 export function assessmentSkills(a: Pick<Assessment, "skillIds" | "allSkills">, all: readonly string[]): string[] {
 	return a.allSkills ? [...all] : a.skillIds;
+}
+
+/** What an assessment's scope is (class redesign phase 1): every skill (`allSkills`), the listed ones, or NOT MAPPED
+ *  (no skills and no `allSkills`: nobody has said what is on it yet). Unmapped is never "the whole course": a one-lecture
+ *  quiz whose skills are not linked yet must not turn into a whole-class target. Pure. */
+export type AssessmentScope = { kind: "all" } | { kind: "skills"; skillIds: string[] } | { kind: "unmapped" };
+export function assessmentScope(a: Pick<Assessment, "skillIds" | "allSkills">): AssessmentScope {
+	if (a.allSkills) return { kind: "all" };
+	return a.skillIds.length > 0 ? { kind: "skills", skillIds: [...a.skillIds] } : { kind: "unmapped" };
+}
+
+/** Does this assessment's MAPPED scope hold the skill? False for an unmapped one. Pure. */
+export function assessmentCovers(a: Pick<Assessment, "skillIds" | "allSkills">, skillId: string): boolean {
+	return a.allSkills === true || a.skillIds.includes(skillId);
 }
 
 export function sanitizeSelfReport(raw: unknown): SelfReport | null {
@@ -331,8 +367,9 @@ export function countdownAssessment(list: readonly Assessment[], now: number, ti
 	return past.at(-1);
 }
 
-/** The date a skill's review is timed for: the nearest upcoming dated assessment that lists it, or that lists no skills
- *  (it covers the whole class, as the old exam date did). Undefined when none. */
+/** The date a skill's review is timed for: the nearest upcoming dated assessment that lists it, or whose scope is not
+ *  mapped yet (the old exam date is one). Timing only, never scope (class redesign phase 1): an unmapped assessment MAY
+ *  hold the skill, so its memory is kept fresh for that date too (owner: when unsure, over-teach). Undefined when none. */
 export function targetDateFor(skillId: string, list: readonly Assessment[], now: number, timeZone?: string): string | undefined {
 	return sortAssessments(list.filter((a) => isUpcoming(a, now, timeZone) && (a.allSkills || a.skillIds.length === 0 || a.skillIds.includes(skillId))))[0]?.date;
 }
@@ -348,9 +385,9 @@ export const KIND_LABELS: Record<AssessmentKind, string> = { quiz: "Quiz", exam:
 
 /** The teacher's line about the next assessment (core/pace.ts paceSection): the old exam date reads exactly as it always
  *  did ("14 Dec 2026, 30 days left"); a named one adds its title and topics. Undefined when none is upcoming. */
-export function assessmentWhen(a: (Assessment & { date: string }) | undefined, now: number): string | undefined {
+export function assessmentWhen(a: (Assessment & { date: string }) | undefined, now: number, timeZone?: string): string | undefined {
 	if (!a) return undefined;
-	const days = daysUntil(a.date, now);
+	const days = daysUntil(a.date, now, timeZone);
 	if (days < 0) return undefined;
 	const left = days === 0 ? "today" : days === 1 ? "tomorrow" : `${days} days left`;
 	const when = `${examDateLabel(a.date)}, ${left}`;

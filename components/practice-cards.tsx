@@ -7,6 +7,7 @@ import { SketchReadingBody } from "@/components/artifacts/read-sketch-card";
 import { SketchThumbnail } from "@/components/sketch/sketch-thumbnail";
 import { gradeNoteOf, isUngraded, repairMathForDisplay, type ArtifactPartProps, type Pace, type SketchRef } from "@/src/core";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
+import { clientTimeZoneHeader } from "@/components/time-zone";
 import { StatusBadge } from "@/components/ui/status-badge";
 
 /**
@@ -260,17 +261,25 @@ const LEARN_BTN = buttonVariants({ variant: "secondary", size: "sm" });
  * course's skill names are read once per mount; any failure renders nothing.
  * Starting a Learn session changes no mastery — the review resumes from the
  * Next problem chip. */
+/** Class redesign phase 1: which missed skills a concluded problem offers a Learn lesson on, and which it offers to
+ *  practice again later instead. A `recall` or `recognize` skill is a fact to re-ask, not a lesson (its miss already
+ *  brings its review forward); `apply`, `derive` and an unknown depth keep Learn (owner: over-teach when unsure). Pure. */
+export function conclusionOffers<T extends { id: string; name: string; depth?: unknown }>(targets: readonly T[]): { learn: T[]; later: T[] } {
+	const later = targets.filter((t) => t.depth === "recall" || t.depth === "recognize");
+	return { learn: targets.filter((t) => !later.includes(t)), later };
+}
+
 function LearnSkillButtons({ chatId, skillIds }: { chatId: string; skillIds: string[] }) {
-	const [course, setCourse] = useState<{ courseId: string; skills: Array<{ id: string; name: string }> } | null>(null);
+	const [course, setCourse] = useState<{ courseId: string; skills: Array<{ id: string; name: string; depth?: unknown; reviewed?: unknown }> } | null>(null);
 	const key = skillIds.join("|");
 	useEffect(() => {
 		if (key === "") return;
 		let alive = true;
-		fetch(`/api/chats/${encodeURIComponent(chatId)}/course`)
+		fetch(`/api/chats/${chatId}/course`)
 			.then((r) => (r.ok ? (r.json() as Promise<{ courseId?: unknown; skills?: unknown } | null>) : null))
 			.then((body) => {
 				if (alive && body && typeof body.courseId === "string" && Array.isArray(body.skills)) {
-					setCourse({ courseId: body.courseId, skills: body.skills as Array<{ id: string; name: string }> });
+					setCourse({ courseId: body.courseId, skills: body.skills as Array<{ id: string; name: string; depth?: unknown; reviewed?: unknown }> });
 				}
 			})
 			.catch(() => {});
@@ -281,9 +290,70 @@ function LearnSkillButtons({ chatId, skillIds }: { chatId: string; skillIds: str
 	if (!course) return null;
 	const targets = skillIds
 		.map((id) => course.skills.find((s) => s.id === id))
-		.filter((s): s is { id: string; name: string } => s !== undefined);
+		.filter((s): s is { id: string; name: string; depth?: unknown; reviewed?: unknown } => s !== undefined);
 	if (targets.length === 0) return null;
-	return <LearnSkillRow courseId={course.courseId} skills={targets} />;
+	const { learn, later } = conclusionOffers(targets);
+	return (
+		<>
+			{learn.length > 0 && <LearnSkillRow courseId={course.courseId} skills={learn} />}
+			{later.length > 0 && <PracticeAgainRow courseId={course.courseId} skills={later} />}
+		</>
+	);
+}
+
+/** The line beside "Practice again": Review is promised only when the skill has a review state (CR1 review fix 13: a
+ *  first-ever miss creates none, so nothing would bring it back). Pure. */
+export function practiceAgainNote(skill: { name: string; reviewed?: unknown }): string {
+	return skill.reviewed === true ? `${skill.name} also comes back soon in Review.` : `Practice ${skill.name} again now: a missed fact sticks when it is asked again soon.`;
+}
+
+/* PRACTICE AGAIN (class redesign phase 1; CR1 review fix 13): a missed recall or recognize skill is a fact to re-ask, not
+ * a lesson. A real action: "Practice <skill> again" starts a short practice session on that one skill. */
+export function PracticeAgainRow({ courseId, skills }: { courseId: string; skills: ReadonlyArray<{ id: string; name: string; reviewed?: unknown }> }) {
+	const router = useRouter();
+	const [busy, setBusy] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const practice = async (skillId: string) => {
+		setBusy(skillId);
+		setError(null);
+		try {
+			const res = await fetch(`/api/courses/${courseId}/sessions`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() },
+				body: JSON.stringify({ mode: "practice", skillIds: [skillId] }),
+			});
+			if (!res.ok) {
+				const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+				setError(typeof body?.error === "string" ? body.error : `Could not start the practice (${res.status})`);
+				setBusy(null);
+				return;
+			}
+			const { id, prompt } = (await res.json()) as { id: string; prompt: string };
+			router.push(`/chat/${id}?prompt=${encodeURIComponent(prompt)}`);
+		} catch {
+			setError("Could not start the practice");
+			setBusy(null);
+		}
+	};
+	return (
+		<div className="mt-3 space-y-1.5">
+			<div className="flex flex-wrap gap-2">
+				{skills.map((s) => (
+					<button key={s.id} type="button" data-testid={`practice-again-${s.id}`} disabled={busy !== null} onClick={() => void practice(s.id)} className={LEARN_BTN}>
+						{`Practice ${s.name} again`}
+					</button>
+				))}
+			</div>
+			<div className="space-y-1 text-xs text-muted-foreground">
+				{skills.map((s) => (
+					<div key={s.id} data-testid={`practice-later-${s.id}`}>
+						{practiceAgainNote(s)}
+					</div>
+				))}
+			</div>
+			{error && <div className="text-xs text-error">{error}</div>}
+		</div>
+	);
 }
 
 function LearnSkillRow({ courseId, skills }: { courseId: string; skills: Array<{ id: string; name: string }> }) {
@@ -298,7 +368,7 @@ function LearnSkillRow({ courseId, skills }: { courseId: string; skills: Array<{
 		try {
 			const res = await fetch(`/api/courses/${courseId}/sessions`, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() },
 				body: JSON.stringify({ mode: "learn", skillId, pace }),
 			});
 			if (!res.ok) {

@@ -15,9 +15,11 @@ import { cn } from "@/lib/utils";
  * Stop and give feedback (WP11, 2026-11-30; owner: "the learner must be able to stop a teaching or practice session and
  * give feedback, and that feedback must stick for the CLASS, not only for that session"). In a class session's header,
  * beside Finish: Feedback stops the running turn (as Stop does), then opens a small popover: what should change in how
- * this class is taught, This class (the default: saved to the class's teaching notes, optionally only for this kind of
- * session) or Only this session. Save sends it as one input: the tutor answers in one line ("Got it: …") and goes on
- * adapted; the transcript shows the card below with Undo.
+ * this class is taught, This class (the default, optionally only for this kind of session) or Only this session. Save
+ * sends it as one input. S4 (class redesign phase 1, "feedback changes anything"): the tutor maps it to the class's
+ * settings (pace, problem size, depth, focus / skip, exam conditions, material) and notes with feedback_apply in the turn
+ * it answers in, says in one line what changed ("Got it: …") and goes on adapted; what changed is a card with Undo under
+ * its reply. "Only this session" changes this session's own pace or problem size and nothing on the class.
  */
 
 const SMALL = buttonVariants({ variant: "secondary", size: "sm" });
@@ -99,12 +101,17 @@ export function FeedbackForm({
 			<fieldset className="space-y-1.5" aria-label="Where it applies">
 				<label className="flex items-center gap-2 text-chrome">
 					<input type="radio" name="feedback-scope" className="size-4 accent-primary" checked={d.scope === "class"} onChange={() => setD((x) => ({ ...x, scope: "class" }))} data-testid="feedback-scope-class" />
-					This class <span className="text-muted-foreground">(saved to its teaching notes)</span>
+					<span>
+						This class <span className="text-muted-foreground">(its settings and notes change to match)</span>
+					</span>
 				</label>
 				{d.scope === "class" && noteMode && (
 					<label className="ml-6 flex items-center gap-2 text-meta text-muted-foreground">
 						<input type="checkbox" className="lh-checkbox" checked={d.onlyThisMode} onChange={() => setD((x) => ({ ...x, onlyThisMode: !x.onlyThisMode }))} data-testid="feedback-only-mode" />
-						{`${modeLabel(noteMode).replace(/^only/, "Only")}`}
+						{/* S4 review 7: what it scopes, said: the notes only; a setting it changes is the class's */}
+						<span>
+							{`Notes ${modeLabel(noteMode)}`} <span className="text-muted-foreground/80">(settings change for the whole class)</span>
+						</span>
 					</label>
 				)}
 				<label className="flex items-center gap-2 text-chrome">
@@ -238,10 +245,11 @@ export function SessionFeedback({
 	);
 }
 
-/** The transcript card of a Feedback (WP11): what the learner said, where it applies, and Undo when it was saved to the
- *  class (only while the class still holds the note it wrote). */
+/** The transcript card of a Feedback (WP11): what the learner said and where it applies. S4: the tutor applies it (its
+ *  changes are a card of their own, with Undo, under its reply), so the card has no Undo; a Feedback from before S4 saved
+ *  its note itself (`change` in its data) and keeps its Undo (only while the class still holds the note it wrote). */
 export function TeachingFeedbackView({ data, status, busy = false, error, held = false, onUndo }: {
-	data: { text: string; scope: "class" | "session"; mode?: string; courseId?: string };
+	data: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; fallback?: boolean };
 	status: "applied" | "changed" | "undone" | null;
 	busy?: boolean;
 	error?: string | null;
@@ -249,12 +257,40 @@ export function TeachingFeedbackView({ data, status, busy = false, error, held =
 	held?: boolean;
 	onUndo: () => void;
 }) {
-	const saved = data.scope === "class";
+	const legacy = data.scope === "class" && data.change !== undefined;
+	const saved = legacy;
 	const mode = sessionNoteMode(data.mode);
+	if (!legacy) {
+		return (
+			<div data-testid="teaching-feedback" data-scope={data.scope} data-status="unknown" className="my-3 ml-auto max-w-[36rem] rounded-xl border bg-card px-4 py-3">
+				<div className="lh-eyebrow text-muted-foreground">{data.scope === "class" ? "Feedback · This class" : "Feedback · This session only"}</div>
+				<div className="text-chrome text-foreground">{data.text}</div>
+				<div className="text-meta text-muted-foreground">
+					{data.scope === "class"
+						? `The tutor changes this class's settings and notes to match${mode && data.mode ? ` (notes ${modeLabel(mode)})` : ""}; what changed shows below its reply, with Undo.`
+						: "The tutor adapts this session; the class keeps its settings."}
+				</div>
+				{held && <div className="text-meta text-muted-foreground" data-testid="teaching-feedback-held">The tutor reads it with your answer to the open question.</div>}
+				{data.scope === "class" && data.courseId && (
+					<div className="mt-2">
+						<Link href={`/course/${encodeURIComponent(data.courseId)}`} className={GHOST} data-testid="teaching-feedback-class">
+							Open class page
+						</Link>
+					</div>
+				)}
+			</div>
+		);
+	}
 	return (
 		<div data-testid="teaching-feedback" data-scope={data.scope} data-status={status ?? "unknown"} className="my-3 ml-auto max-w-[36rem] rounded-xl border bg-card px-4 py-3">
-			<div className="lh-eyebrow text-muted-foreground">{saved ? "Feedback · Saved to class notes" : "Feedback · This session only"}</div>
+			<div className="lh-eyebrow text-muted-foreground">{data.fallback ? "Feedback · Saved as a class note" : "Feedback · Saved to class notes"}</div>
 			<div className={cn("text-chrome text-foreground", (status === "undone" || status === "changed") && "opacity-60")}>{data.text}</div>
+			{/* S4 review 1: the tutor did not apply it (stopped, an error, or no change made), so its words were kept */}
+			{data.fallback && status === "applied" && (
+				<div className="text-meta text-muted-foreground" data-testid="teaching-feedback-fallback">
+					The tutor didn&apos;t change any setting for it, so your words were kept as a teaching note.
+				</div>
+			)}
 			{saved && <div className="text-meta text-muted-foreground">{status === "undone" || status === "changed" ? "No longer in the class notes" : mode && data.mode ? `Followed ${modeLabel(mode)} of this class` : "Every later session of this class follows it"}</div>}
 			{held && <div className="text-meta text-muted-foreground" data-testid="teaching-feedback-held">The tutor reads it with your answer to the open question.</div>}
 			{saved && (status === "undone" || status === "changed") && (
@@ -281,7 +317,7 @@ export function TeachingFeedbackView({ data, status, busy = false, error, held =
 	);
 }
 
-export function TeachingFeedbackCard({ chatId, data, held = false }: { chatId: string; data: { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string }; held?: boolean }) {
+export function TeachingFeedbackCard({ chatId, data, held = false }: { chatId: string; data: { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; fallback?: boolean }; held?: boolean }) {
 	const { status, busy, error, undo } = useClassChange(chatId, data.markerId);
-	return <TeachingFeedbackView data={data} status={data.scope === "class" ? status : null} busy={busy} error={error} held={held} onUndo={() => void undo()} />;
+	return <TeachingFeedbackView data={data} status={data.scope === "class" && data.change !== undefined ? status : null} busy={busy} error={error} held={held} onUndo={() => void undo()} />;
 }

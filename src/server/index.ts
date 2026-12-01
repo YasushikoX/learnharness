@@ -162,6 +162,21 @@ export {
 } from "./assessments.ts";
 // Short question's change cards and Undo (WP8, generalized in WP9).
 export { classChangeStatuses, undoClassChange, type ChangeStatus } from "./class-changes.ts";
+// Class redesign phase 1 (S5): the learner's own depth and exam conditions, with Undo.
+export {
+	conditionsChangeStatus,
+	depthChangeStatus,
+	parseConditionsBody,
+	parseDepthEdits,
+	rememberDepthChange,
+	revertConditionsChange,
+	revertDepthChange,
+	revertPageDepthChange,
+	setConditions,
+	setSkillDepths,
+	type ConditionsChangeRecord,
+	type DepthChangeRecord,
+} from "./class-depth.ts";
 // WP11: class teaching notes, the material kind, the class's difficulty, focus / skip
 export { addTeachingNote, parseNoteMode, removeTeachingNote, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
 // The lecture timeline and the class position (WP9 — docs/courses.md "Lectures and where you stand").

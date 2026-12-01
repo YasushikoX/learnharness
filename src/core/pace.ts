@@ -36,6 +36,24 @@ export const PACES: readonly PaceInfo[] = [
 
 export const DEFAULT_PACE: Pace = "thorough";
 
+/** Class redesign phase 1 (2026-11-30): a session started from a class defaults to Efficient: a class studies for its
+ *  exams, not every idea at full depth. The learner's explicit picks win (the Learn dialog, the class's own pace, a
+ *  default pace they SAVED in Settings). */
+export const CLASS_DEFAULT_PACE: Pace = "efficient";
+
+/** What a class with no pace of its own starts at: the default pace the learner explicitly saved (Settings → General,
+ *  the new-session panel: `general.pace` in the stored record, absent until they pick one), else CLASS_DEFAULT_PACE.
+ *  Pure. */
+export function classDefaultPace(savedGlobal: unknown): Pace {
+	return isPace(savedGlobal) ? savedGlobal : CLASS_DEFAULT_PACE;
+}
+
+/** A class session's pace at birth: the Learn dialog's pick, else the class's pace, else an explicitly saved global
+ *  default, else CLASS_DEFAULT_PACE (Efficient). Pure. */
+export function classSessionPace(pick: Pace | undefined, coursePace: Pace | undefined, savedGlobal?: unknown): Pace {
+	return (isPace(pick) ? pick : undefined) ?? (isPace(coursePace) ? coursePace : undefined) ?? classDefaultPace(savedGlobal);
+}
+
 /** The most characters a time note may hold. */
 export const PACE_NOTE_MAX = 500;
 
@@ -107,7 +125,8 @@ export function paceSection(role: PaceRole, pace: Pace, note: string | undefined
 	// A course session's exam (owner, 2026-11-14): built by the app from the exam date, so it is stated, not quoted.
 	if (exam) {
 		lines.push(
-			`The learner's exam: ${exam}. Use it to judge how much to cover and what to cut${pace === "thorough" ? ", but keep the usual depth unless he asks to move faster" : ""}.`,
+			// class redesign phase 1: no "keep the usual depth" here any more: the depth a skill needs comes from the class
+			`The learner's exam: ${exam}. Use it to judge how much to cover and what to cut.`,
 		);
 	}
 	if (cleaned) {

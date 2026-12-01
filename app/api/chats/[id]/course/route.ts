@@ -2,7 +2,8 @@
  * A review or practice course session's course and skills — the source of
  * the "Learn <skill>" buttons on a concluded problem (practice-cards.tsx).
  *
- *   GET → { courseId, skills: [{ id, name }] }
+ *   GET → { courseId, skills: [{ id, name, depth? }] } (depth: the class's required depth; a recall or recognize skill is
+ *   offered "Practice again later" instead of Learn)
  *   404 when the chat is unknown or is not a review/practice course session.
  */
 import { courseSessionSkillNames, startServerTiming } from "@/src/server";

@@ -37,6 +37,7 @@ const { courseGlossary } = await import("../../src/server/material-indexing.ts")
 const { owesTutorReply } = await import("../../src/core/native-messages.ts");
 const { seedChats, stampClassFacts, uiLectures, uiTeachingNotes } = await import("./transcripts.ts");
 const { lectureLinkKeyOf } = await import("../../src/server/lectures.ts");
+const { weighKeyOf } = await import("../../src/server/courses.ts");
 const { biology, calculus, coverageItems, seedCurriculum, skillLines } = await import("./curriculum.ts");
 
 const DAY_MS = 86_400_000;
@@ -60,7 +61,7 @@ authStore.setAuthVar("ANTHROPIC_API_KEY", "synthetic-ui-screenshot-fixture-key")
 const weight = (w: SkillWeightValue) => ({ w, by: "model" as const });
 // WP8: Quiz 3 (said in Short question), the old exam date read as "Exam", an undated lab report, one self-report, and a
 // pending syllabus proposal, so the Upcoming list, its proposal and the Ask cards all show
-const { quiz3, calvinReport, dayIso, classPosition } = stampClassFacts(day);
+const { quiz3, calvinReport, dayIso, classPosition, lightDepth, gradientDepth } = stampClassFacts(day);
 const courses: CourseRecord[] = [
 	{
 		id: ids.biology, title: "AP Biology: Cellular Energetics", createdAt, updatedAt, status: "active",
@@ -76,9 +77,22 @@ const courses: CourseRecord[] = [
 		coverage: { updatedAt, items: coverageItems, links: [] },
 		assessments: [
 			quiz3,
-			{ id: "as_ui_lab", kind: "assignment", title: "Lab report: yeast fermentation", topics: "CO₂ output at three temperatures", skillIds: ["sk_ferment"], source: "manual", updatedAt },
+			{ id: "as_ui_lab", kind: "assignment", title: "Lab report: yeast fermentation", topics: "CO₂ output at three temperatures", skillIds: ["sk_ferment"], source: "manual", updatedAt,
+				// class redesign phase 1 (S5): conditions read from the files, still a guess
+				conditions: { aids: ["calculator"], minutes: 45, showWork: true, format: { open: 0.7, mc: 0.3 }, source: "estimated" as const, updatedAt } },
 		],
 		selfReports: [calvinReport],
+		// class redesign phase 1 (S5): depths estimated / from the exams / the learner's own (light reactions: the Ask card
+		// above wrote it), and the class-wide exam conditions
+		skillDepths: {
+			sk_atp: { depth: "recall" as const, source: "exams" as const, reason: "Exam 2024 task 1 asks to state what ATP does", updatedAt },
+			sk_glycolysis: { depth: "derive" as const, source: "exams" as const, reason: "Exam 2024 task 3 asks to derive the net ATP yield", updatedAt },
+			sk_citric: { depth: "apply" as const, source: "estimated" as const, updatedAt },
+			sk_light: lightDepth,
+			// S4: the practice session's Feedback lowered it to apply (the exams ask to derive it)
+			sk_gradient: gradientDepth,
+		},
+		examConditions: { aids: ["formula sheet"], minutes: 90, format: { open: 0.85, mc: 0.15 }, source: "exams" as const, updatedAt },
 		assessmentProposal: {
 			createdAt: updatedAt,
 			summary: "Read the course schedule (Unit 3 syllabus).",
@@ -94,6 +108,8 @@ const courses: CourseRecord[] = [
 		// WP11: how the class is taught (two of the notes were written in the practice and Ask transcripts)
 		teachingNotes: uiTeachingNotes(day),
 		material: "memorization",
+		// S4: the practice session's Feedback set the problem size
+		difficulty: "short",
 	},
 	{
 		id: ids.calculus, title: "Calculus I", createdAt, updatedAt: createdAt, status: "active",
@@ -172,4 +188,13 @@ sourceOrganizationStore.write({
 	const course = courseStore.getCourse(ids.biology)!;
 	const key = lectureLinkKeyOf(ids.biology)!;
 	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), JSON.stringify({ ...course, lecturesLinkedKey: key, lecturesLinkedAt: updatedAt }, null, "\t"));
+}
+
+// Class redesign phase 1 (S2): "Read exams" already ran on every class's current files, skills and assessments (so opening
+// a class page starts no model call, and the courses-changed it would send cannot strand a page's requests mid-capture)
+for (const course of courseStore.listCourses()) {
+	const key = weighKeyOf(course.id);
+	if (!key) continue;
+	const fresh = courseStore.getCourse(course.id)!;
+	writeFileAtomicSync(join(PATHS.courses, `${course.id}.json`), JSON.stringify({ ...fresh, weightsKey: key }, null, "\t"));
 }

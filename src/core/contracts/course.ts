@@ -10,6 +10,7 @@
  * stored. Pure types + tiny pure helpers.
  */
 
+import type { Depth, ExamConditions, ResolvedDepth, SkillDepths } from "../depth.ts";
 import type { LessonLanguage } from "../language.ts";
 import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
@@ -214,8 +215,8 @@ export interface CourseRecord {
 	/** The exam date, "YYYY-MM-DD" (fork addition, 2026-11-13, core/exam-plan.ts): the course page counts down to it and
 	 *  says whether the recent pace gets through the remaining skills. */
 	examDate?: string;
-	/** How much the course's exams use each skill (0-3), from a "Weigh by exams" pass or the learner's own edit.
-	 *  Absent skill = weight 1. Moves with the next four fields as one unit in a sync. */
+	/** How much the course's exams use each skill (0-3), from a "Read exams" pass or the learner's own edit.
+	 *  Absent skill = weight 1. Moves with the other weighing fields as one unit in a sync. */
 	skillWeights?: SkillWeights;
 	/** The weighing pass's own summary (it says when it found no past exams). */
 	weightsSummary?: string;
@@ -226,6 +227,8 @@ export interface CourseRecord {
 	pastExams?: number;
 	/** Why the last weighing pass failed. */
 	weightsError?: string;
+	/** Fingerprint of the input the last exam read attempted, so automatic reads only run on new evidence. */
+	weightsKey?: string;
 	/** Why the last drafting run failed. */
 	error?: string;
 	/** Append-only planner usage log. */
@@ -270,6 +273,12 @@ export interface CourseRecord {
 	difficulty?: Difficulty;
 	/** WP11: skills the learner wants first ("focus") or not taught ("skip") (core/skill-focus.ts). Syncs as one value. */
 	skillFocus?: SkillFocus;
+	/** Class redesign phase 1 (core/depth.ts): how deep THIS class needs each skill (an overlay; never on the shared
+	 *  skill node). Synced per skill id, three-way; a learner entry beats a job's. Older builds ignore it. */
+	skillDepths?: SkillDepths;
+	/** Class redesign phase 1: the class-wide default exam conditions (aids, given formulas, time, format mix); one
+	 *  assessment's own `conditions` win for that assessment. Syncs as one value. */
+	examConditions?: ExamConditions;
 	/** Schema stamp — lazy v1, same rule as chat records. */
 	version?: number;
 }
@@ -310,6 +319,11 @@ export interface ChatCourseLink {
 	 *  keys its prompt shows and, for a Learn session, its whole vocabulary obligation at finish. Absent: the class had no
 	 *  vocabulary mapping when the session started, and the session owes none. */
 	vocabulary?: string[];
+	/** Class redesign phase 1: each session skill's required depth when the session started (core/depth.ts
+	 *  resolveDepth, for the session's target assessment if any), frozen like `vocabulary`. The evidence a session leaves
+	 *  is tagged with it (a finished lesson; a practice problem posed without its own `depth`). Absent on older sessions:
+	 *  their evidence reads legacyEventDepth. */
+	depths?: Record<string, Depth>;
 }
 
 // ─── The API payloads ───────────────────────────────────────────────────────
@@ -388,6 +402,12 @@ export interface CourseSkillView {
 	weightReason?: string;
 	/** WP11: the learner asked to focus on it (first in Next up) or to skip it (left out of every pick). */
 	focus?: "focus" | "skip";
+	/** Class redesign phase 1: how deep THIS class needs it (core/depth.ts resolveDepth, the class layer: the class's
+	 *  entry, else the default for its material, marked estimated). The depth pill reads it. */
+	depth?: ResolvedDepth;
+	/** Class redesign phase 1: the deepest depth a clean, unaided answer has shown (core/mastery.ts depthShown); absent
+	 *  with no such evidence. "shown at apply" on the row. */
+	depthShown?: Depth;
 	priority: number;
 	/** What its last finished lesson said the learner showed and should practice (the finish_lesson summary). */
 	lessonNote?: { summary: string; at: string; chatId: string };

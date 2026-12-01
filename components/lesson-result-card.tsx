@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { lessonLabels, type LessonResult } from "@/src/core";
 import { RichText } from "@/components/rich-text";
+import { clientTimeZoneHeader } from "@/components/time-zone";
 import { useNotifyHub } from "@/components/server-events";
 
 /**
@@ -108,7 +109,7 @@ export function LessonResultCard({ chatId }: { chatId: string }) {
 		if (busy) return;
 		setBusy(true);
 		try {
-			const res = await fetch(`/api/courses/${encodeURIComponent(result.courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "practice", skillId: result.skill.id }) });
+			const res = await fetch(`/api/courses/${encodeURIComponent(result.courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() }, body: JSON.stringify({ mode: "practice", skillId: result.skill.id }) });
 			if (!res.ok) {
 				router.push(`/course/${result.courseId}`);
 				return;

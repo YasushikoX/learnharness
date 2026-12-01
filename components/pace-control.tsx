@@ -8,6 +8,7 @@ import { usePopoverDismiss } from "./popover-dismiss.ts";
 import { Hint } from "@/components/ui/hint";
 import { CONTROL_CLASS, type ControlVariant } from "@/components/control-variant";
 import { useSettingsSaved } from "@/components/settings-signal";
+import { useNotifyHub } from "@/components/server-events";
 import { chatSettingsGeneration, fetchChatSettings, updateChatSettings, useChatSettingsSeed } from "@/components/chat-settings-client";
 
 /**
@@ -47,6 +48,13 @@ export function PaceControl({ chatId, variant = "edge" }: { chatId: string; vari
 	useEffect(() => {
 		read();
 	}, [read]);
+	// S4 review 10: feedback (or its Undo) changes this session's own setting on the server: show it at once
+	const hub = useNotifyHub();
+	useEffect(() => {
+		if (!hub) return;
+		const offs = [hub.subscribe("turn-settled", () => read()), hub.subscribe("record-changed", (p) => p.chatId === chatId && read())];
+		return () => offs.forEach((off) => off());
+	}, [hub, read, chatId]);
 	useSettingsSaved((section) => {
 		if (section === "lesson" || section === "models") read();
 	});

@@ -65,7 +65,7 @@ import type { CourseMode } from "./contracts/course.ts";
 import type { SketchPayload } from "./contracts/sketch.ts";
 import { isSketchId, parseSketchPayload, SketchPayloadError, sketchRefOf } from "./sketch.ts";
 import { sketchStatesOf } from "./sketch-gate.ts";
-import { isTeachingNoteMode, teachingFeedbackText } from "./class-notes.ts";
+import { isTeachingNoteMode, noteModeOf, teachingFeedbackText } from "./class-notes.ts";
 
 export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questionId: string; occurrence: PluginQuestionOccurrence; answer: JsonValue; thinking?: string; readingThinking?: string; images?: PluginSubmissionImages };
 export type PluginProblemSubmissionInput = { type: "plugin-problem-submission"; problemId: string; occurrence: PluginSubmissionOccurrence; submission: JsonValue; thinking?: string; images?: PluginProblemSubmissionImages };
@@ -124,7 +124,7 @@ export type ChatInput =
 	 *  saves it to the class's teaching notes (limited to this session's kind with `onlyThisMode`); "session" is for this
 	 *  session only. Either way the tutor answers in one line and goes on adapted. `saved` is the server's own: the note
 	 *  change the chat handler wrote (never read from the client). */
-	| { type: "feedback"; text: string; scope: "class" | "session"; onlyThisMode?: boolean; requestId?: string; saved?: { change: unknown; mode?: string; courseId: string } };
+	| { type: "feedback"; text: string; scope: "class" | "session"; onlyThisMode?: boolean; requestId?: string };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -230,16 +230,19 @@ export function assertFeedbackAllowed(record: { course?: { mode: string } }): vo
 	if (!record.course || record.course.mode === "placement" || record.course.mode === "ask") throw new ChatInputError("feedback input is a class-session affordance");
 }
 
-/** WP11: the learner's Feedback marker (pure). `saved` is the note the chat handler wrote ("This class"); `requestId`
- *  rides its details so a retry of the same Feedback is recognized (review 1, finding 1). */
-export function feedbackMarkerFor(input: Extract<ChatInput, { type: "feedback" }>): LhMarkerMessage {
-	const mode = input.saved?.mode;
-	const content = teachingFeedbackText({ text: input.text.trim(), scope: input.saved ? "class" : "session", ...(isTeachingNoteMode(mode) ? { mode } : {}) });
+/** WP11: the learner's Feedback marker (pure). `requestId` rides its details so a retry of the same Feedback is
+ *  recognized (review 1, finding 1). S4: nothing is written before the tutor reads it: the marker tells the tutor to apply
+ *  it with feedback_apply (the class's settings and notes, or only this session's pace and problem size) in the turn it
+ *  answers in. `course`: the session's class link (its mode decides "only in practice"). */
+export function feedbackMarkerFor(input: Extract<ChatInput, { type: "feedback" }>, course?: { mode: string; courseId?: string }): LhMarkerMessage {
+	const family = course ? noteModeOf(course.mode) : null;
+	const mode = input.scope === "class" && input.onlyThisMode && isTeachingNoteMode(family) ? family : undefined;
+	const content = teachingFeedbackText({ text: input.text.trim(), scope: input.scope, ...(mode ? { mode } : {}) });
 	return newTeachingFeedbackMarker(content, {
 		text: input.text.trim(),
-		scope: input.saved ? "class" : "session",
+		scope: input.scope,
 		...(mode ? { mode } : {}),
-		...(input.saved ? { courseId: input.saved.courseId, change: input.saved.change } : {}),
+		...(course?.courseId ? { courseId: course.courseId } : {}),
 		...(input.requestId ? { requestId: input.requestId } : {}),
 	});
 }
@@ -450,7 +453,7 @@ export function parseChatInput(input: unknown): ChatInput {
  * double-answering.
  */
 export function inputAppends(
-	record: { messages: LhMessage[]; kind?: string; course?: { mode: string } },
+	record: { messages: LhMessage[]; kind?: string; course?: { mode: string; courseId?: string } },
 	input: ChatInput,
 ): LhMessage[] {
 	assertPluginQuestionInputAllowed(record.messages, input);
@@ -543,7 +546,7 @@ export function inputAppends(
 			// the chat handler holds a Feedback given then, review 1 finding 8)
 			assertFeedbackAllowed(record);
 			if (hasUnresolvedQuestion(record.messages)) throw new ChatInputError("Answer or dismiss the open question first");
-			return [...dismissalConclusion(record), feedbackMarkerFor(input)];
+			return [...dismissalConclusion(record), feedbackMarkerFor(input, record.course)];
 		}
 	}
 }

@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createFauxCore, fauxAssistantMessage, fauxText, type FauxResponseStep } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
 
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-wp11-fix-"));
 process.env.LH_DATA_DIR = TMP_DATA;
@@ -163,7 +163,7 @@ function quizAnswer(callId = "quiz1") {
 
 // ─── 1. a Feedback note and its card land together ───────────────────────────
 
-describe("1. Feedback: the turn is claimed before the note is written; note and card are one idempotent operation", () => {
+describe("1. Feedback: the turn is claimed before anything lands; one card per request id (S4: the tutor applies it)", () => {
 	beforeEach(reset);
 
 	it("a running turn refuses it with nothing saved", async () => {
@@ -181,7 +181,7 @@ describe("1. Feedback: the turn is claimed before the note is written; note and 
 		assert.deepEqual(markers(chatId, N.TEACHING_FEEDBACK_MARKER), []);
 	});
 
-	it("two tabs at once: one note and one card, never a note without its card", async () => {
+	it("two tabs at once: one card; the server writes nothing before the tutor reads it, and only the winner's words if it applies nothing", async () => {
 		const { courseId, a } = approvedCourse();
 		learn(courseId, a);
 		const chatId = session(courseId, "practice");
@@ -192,12 +192,13 @@ describe("1. Feedback: the turn is claimed before the note is written; note and 
 		const ok = [one, two].filter((r) => r.status === 200);
 		assert.equal(ok.length, 1, `one wins: ${one.status} / ${two.status}`);
 		assert.equal([one, two].filter((r) => r.status === 409).length, 1, "the other is refused");
-		const cards = markers(chatId, N.TEACHING_FEEDBACK_MARKER);
-		assert.equal(cards.length, 1);
-		assert.deepEqual(liveNotes(courseId).map((n) => n.text), [cards[0]!.details.text], "the one note is the one with the card");
+		assert.equal(markers(chatId, N.TEACHING_FEEDBACK_MARKER).length, 1);
+		// CR1 final pass (S4 review 1): a tutor that applies nothing leaves the Feedback's words as the class's note, once
+		const winner = markers(chatId, N.TEACHING_FEEDBACK_MARKER)[0]!.details.text;
+		assert.deepEqual(liveNotes(courseId).map((n) => n.text), [winner], "only the winning Feedback, kept as its note");
 	});
 
-	it("a failed chat write takes the note back; the retry (same request id) writes note and card once; a second retry adds nothing", async () => {
+	it("a failed chat write leaves nothing; the retry (same request id) writes the card once; a second retry adds nothing", async () => {
 		const { courseId, a } = approvedCourse();
 		learn(courseId, a);
 		const chatId = session(courseId, "practice");
@@ -218,26 +219,19 @@ describe("1. Feedback: the turn is claimed before the note is written; note and 
 			assert.deepEqual(markers(chatId, N.TEACHING_FEEDBACK_MARKER), []);
 			const retried = await runInput(chatId, input, reply());
 			assert.equal(retried.status, 200);
-			const [saved] = liveNotes(courseId);
-			assert.equal(saved!.id, notes.feedbackNoteId(chatId, "req_retry_1"), "the note's id comes from the request id");
-			assert.equal(liveNotes(courseId).length, 1);
 			const [card] = markers(chatId, N.TEACHING_FEEDBACK_MARKER);
 			assert.equal(card!.details.requestId, "req_retry_1");
-			assert.equal((card!.details.change as { id: string }).id, saved!.id, "the card names the note it wrote");
-			assert.equal((await statuses(chatId))[card!.id], "applied", "Undo is offered");
 			const again = await runInput(chatId, input, reply());
 			assert.equal(again.status, 200);
-			assert.equal(liveNotes(courseId).length, 1, "a retry after success adds no note");
-			assert.equal(markers(chatId, N.TEACHING_FEEDBACK_MARKER).length, 1, "and no second card");
+			assert.equal(markers(chatId, N.TEACHING_FEEDBACK_MARKER).length, 1, "a retry after success adds no second card");
 		} finally {
 			(chatStore as { saveMessages: typeof chatStore.saveMessages }).saveMessages = save;
 		}
 	});
 
-	it("the request id is checked; another chat's id cannot claim the note", () => {
+	it("the request id is checked", () => {
 		assert.throws(() => parseChatInput({ type: "feedback", text: "x", scope: "class", requestId: "bad id!" }), ChatInputError);
 		assert.equal((parseChatInput({ type: "feedback", text: "x", scope: "class", requestId: "abcdefgh" }) as { requestId?: string }).requestId, "abcdefgh");
-		assert.notEqual(notes.feedbackNoteId("chat_a", "req_x_1234"), notes.feedbackNoteId("chat_b", "req_x_1234"));
 	});
 });
 
@@ -423,7 +417,7 @@ describe("7. focus / skip merges three-way per skill", () => {
 describe("8. Feedback works while a question is open: held for the answer, its result kept next to its call", () => {
 	beforeEach(reset);
 
-	it("\"This class\": saved and shown at once, no turn; the answer carries it in, after its result; the tutor answers both", async () => {
+	it("\"This class\": held and shown at once, no turn; the answer carries it in, after its result; the tutor applies it then and answers both", async () => {
 		const { courseId, b } = approvedCourse();
 		const chatId = session(courseId, "learn", courses.courseView(courseId)!.nextUp.find((id) => id !== b));
 		withOpenQuestion(chatId);
@@ -431,10 +425,10 @@ describe("8. Feedback works while a question is open: held for the answer, its r
 		const res = await runInput(chatId, { type: "feedback", text: "Stop explaining with analogies", scope: "class", requestId: "req_held_1" }, reply());
 		assert.equal(res.status, 200);
 		assert.equal(chatStore.getChat(chatId)!.messages.length, before, "nothing joins the transcript while the question is open");
-		assert.deepEqual(liveNotes(courseId).map((n) => n.text), ["Stop explaining with analogies"], "saved to the class at once");
+		assert.deepEqual(liveNotes(courseId), [], "S4: nothing is applied before the tutor reads it");
 		const held = chatStore.getChat(chatId)!.settings!.heldFeedback!;
 		assert.equal(held.length, 1);
-		assert.equal((await statuses(chatId))[held[0]!.id], "applied", "its card has Undo already");
+		assert.equal((held[0]!.details as { courseId?: string }).courseId, courseId);
 		// a replace-whole settings write cannot erase it
 		assert.equal((await settingsRoute.PUT(json({ pace: "crash" }, "PUT"), params({ id: chatId }))).status, 200);
 		assert.equal(chatStore.getChat(chatId)!.settings!.heldFeedback!.length, 1);
@@ -442,19 +436,23 @@ describe("8. Feedback works while a question is open: held for the answer, its r
 		// the same Feedback again (a retry) changes nothing
 		await runInput(chatId, { type: "feedback", text: "Stop explaining with analogies", scope: "class", requestId: "req_held_1" }, reply());
 		assert.equal(chatStore.getChat(chatId)!.settings!.heldFeedback!.length, 1);
-		assert.equal(liveNotes(courseId).length, 1);
-		// the answer
-		const ack = await runInput(chatId, { type: "answer", toolCallId: "quiz1", answer: quizAnswer() }, reply("Right, the radius. Got it: no analogies."));
+		// the answer: the tutor applies the Feedback in the turn that reads it
+		const apply = scripted([
+			fauxAssistantMessage([fauxToolCall("feedback_apply", { changes: [{ kind: "note", text: "Stop explaining with analogies" }] }, { id: "fbh" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("Right, the radius. Got it: no analogies.")]),
+		]);
+		const ack = await runInput(chatId, { type: "answer", toolCallId: "quiz1", answer: quizAnswer() }, apply);
 		assert.equal(ack.status, 200, await ack.clone().text());
 		const msgs = chatStore.getChat(chatId)!.messages;
 		const call = msgs.findIndex((m) => m.id === "q_quiz1");
 		assert.equal((msgs[call + 1] as { role: string; toolCallId?: string }).role, "toolResult", "the result stays next to its call");
 		assert.equal((msgs[call + 2] as { customType?: string }).customType, N.TEACHING_FEEDBACK_MARKER, "the Feedback follows the result");
-		assert.equal(msgs[call + 2]!.id, held[0]!.id, "the same card (the same Undo key)");
+		assert.equal(msgs[call + 2]!.id, held[0]!.id, "the same card");
+		assert.deepEqual(liveNotes(courseId).map((n) => n.text), ["Stop explaining with analogies"], "applied by the tutor");
 		assert.deepEqual(markers(chatId, N.CLASS_NOTES_UPDATE_MARKER), [], "its own note is not delivered back");
 		assert.equal((msgs.at(-1) as { role: string }).role, "assistant", "the tutor answered");
 		assert.equal(chatStore.getChat(chatId)!.settings!.heldFeedback, undefined, "released");
-		assert.equal((await undo(chatId, held[0]!.id)).status, 200);
+		assert.equal((await undo(chatId, "fbh")).status, 200);
 		assert.deepEqual(liveNotes(courseId), []);
 	});
 
@@ -468,7 +466,7 @@ describe("8. Feedback works while a question is open: held for the answer, its r
 		} finally {
 			endTurn(chatId);
 		}
-		assert.deepEqual(liveNotes(courseId), []);
+		assert.equal(chatStore.getChat(chatId)!.settings?.heldFeedback, undefined);
 		assert.equal((await runInput(chatId, { type: "feedback", text: "Slower today", scope: "session", requestId: "req_held_2" }, reply())).status, 200);
 		assert.equal((chatStore.getChat(chatId)!.settings!.heldFeedback![0]!.details as { scope?: string }).scope, "session");
 		assert.deepEqual(liveNotes(courseId), []);
@@ -477,7 +475,7 @@ describe("8. Feedback works while a question is open: held for the answer, its r
 
 	it("the popover says it waits for the answer; the held card says so", () => {
 		assert.match(renderToStaticMarkup(<FeedbackForm mode="learn" heldForQuestion onSave={() => {}} onCancel={() => {}} />), /data-testid="feedback-held"[^>]*>The question stays open with your answer\. The tutor reads this with it\./);
-		assert.match(renderToStaticMarkup(<TeachingFeedbackView data={{ text: "x", scope: "class" }} status="applied" held onUndo={() => {}} />), /The tutor reads it with your answer to the open question\./);
+		assert.match(renderToStaticMarkup(<TeachingFeedbackView data={{ text: "x", scope: "class" }} status={null} held onUndo={() => {}} />), /The tutor reads it with your answer to the open question\./);
 	});
 });
 
@@ -554,9 +552,10 @@ describe("11. skill_map_redraft has a change card; Undo cancels the request or r
 		const change = (out.details as { change: { kind: string; requestId: string; previous: unknown } }).change;
 		assert.equal(change.kind, "redraft");
 		assert.equal(change.previous, null);
-		assert.match((out.content[0] as { text: string }).text, /waits for their approval under "Skill map"/);
+		// class redesign phase 1: the new map activates as it lands
+		assert.match((out.content[0] as { text: string }).text, /becomes the class's map as soon as it is ready/);
 		assert.equal(courses.draftRequestState(courseId, change.requestId), "running");
-		assert.deepEqual(classChangeLines(change as never), { eyebrow: "Skill map · Re-draft", title: "I want to learn the hand too", lines: ["The new map waits for your approval under Skill map"] });
+		assert.deepEqual(classChangeLines(change as never), { eyebrow: "Skill map · Re-draft", title: "I want to learn the hand too", lines: ["Becomes the class's map as soon as it is ready (Skill map); Undo stops it while it drafts"] });
 		// the card's status and Undo read the tool result from the record (read at once: with no model in tests the run
 		// settles within a few ticks)
 		const msgs = chatStore.getChat(chatId)!.messages;
@@ -628,12 +627,22 @@ describe("14. prompt digests: identical to the base (eea43fe3) apart from the WP
 			return p.slice(0, at) + base.trim() + p.slice(at + cur.trim().length);
 		}, prompt);
 
-	it("no class notes: the prober, teacher and placement prompts are the base's byte for byte", () => {
-		for (const kind of ["prober", "teacher", "placement"] as const) assert.equal(sha(agentSystemPrompt(kind, { learner })), BASE[kind], kind);
+	it("no class notes: the prober and placement prompts are the base's byte for byte; the teacher's only moved by the class redesign's depth edits", () => {
+		for (const kind of ["prober", "placement"] as const) assert.equal(sha(agentSystemPrompt(kind, { learner })), BASE[kind], kind);
+		// class redesign phase 1 (S3): 05-method and 10-planning learned the required depth on purpose; undone, it is the base
+		const teacher = agentSystemPrompt("teacher", { learner });
+		assert.notEqual(sha(teacher), BASE.teacher, "the depth edits changed the teacher on purpose");
+		const cr1 = (name: string) => fs.readFileSync(`tests/fixtures/cr1-prompt-base/${name}`, "utf8");
+		const back = undoEdits(teacher, [
+			[now("teacher/05-method.md"), cr1("teacher-05-method.md")],
+			[now("teacher/10-planning.md"), cr1("teacher-10-planning.md")],
+			[now("teacher/30-question-principles.md"), cr1("teacher-30-question-principles.md")],
+		]);
+		assert.equal(sha(back), BASE.teacher, "nothing else in the teacher prompt moved");
 		assert.equal(sha(agentSystemPrompt("practice", { learner, classNotes: "" })), sha(agentSystemPrompt("practice", { learner })));
 	});
 
-	it("the practice prompt is the base plus exactly the doctrine §VI and short-session edits", () => {
+	it("the practice prompt is the base plus exactly the doctrine §VI and short-session edits (the latter also carries the class redesign's depth and format line)", () => {
 		const current = agentSystemPrompt("practice", { learner });
 		assert.notEqual(sha(current), BASE.practice, "the doctrine changed on purpose");
 		const back = undoEdits(current, [
@@ -663,7 +672,7 @@ describe("15. a removed note's card speaks in the past tense", () => {
 		assert.doesNotMatch(JSON.stringify(removed), /follows it/);
 		assert.deepEqual(classChangeLines({ kind: "teaching-note", courseId: "c", action: "removed", before: { text: "x", mode: "practice" }, after: null }).lines, ["Was followed only in practice; no session follows it now"]);
 		assert.deepEqual(classChangeLines({ kind: "teaching-note", courseId: "c", action: "added", before: null, after: { text: "x" } }).lines, ["Every session of this class follows it"]);
-		const undone = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "x", scope: "class" }} status="undone" onUndo={() => {}} />);
+		const undone = renderToStaticMarkup(<TeachingFeedbackView data={{ text: "x", scope: "class", change: {} }} status="undone" onUndo={() => {}} />);
 		assert.match(undone, /No longer in the class notes/);
 		assert.doesNotMatch(undone, /follows it/);
 	});

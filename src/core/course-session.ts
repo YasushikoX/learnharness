@@ -13,6 +13,8 @@
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseMode } from "./contracts/course.ts";
+import type { ExamConditions, ResolvedDepth } from "./depth.ts";
+import { lessonGroundingLines, practiceGroundingLines, type SkillSources } from "./depth-prompts.ts";
 import type { SkillWeightValue } from "./exam-plan.ts";
 import type { LessonLanguage } from "./language.ts";
 import { newGraphContextMessage, newMessageId, type GraphContextPick, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
@@ -143,6 +145,25 @@ export interface SessionSkill {
 	requires?: readonly string[];
 	/** Exam priority weight (0–3; placement context when exam weights exist). */
 	priority?: SkillWeightValue;
+	/** Class redesign phase 1 (core/depth.ts resolveDepth; server/courses.ts sessionDepthsOf): how deep the session's
+	 *  target assessment (when it covers the skill), else the class, needs the skill. Absent: the section says nothing
+	 *  about depth. */
+	depth?: ResolvedDepth;
+	/** Class redesign phase 1 (core/depth-prompts.ts skillSourcesOf): where the class's files teach it. */
+	sources?: SkillSources;
+	/** A context check's skill the learner has from ANOTHER class (CR1 review fix 9: the cross-class wording only then). */
+	fromOtherClass?: boolean;
+}
+
+/** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
+ *  sessionConditionsOf). Every field optional: absent, the section still renders (the default format, said to be one;
+ *  the rule to search the files). */
+export interface CourseSectionGrounding {
+	/** ONE source of truth: the target assessment's own conditions, else the class's (`CourseRecord.examConditions`);
+	 *  absent when neither is set (the section then names DEFAULT_FORMAT as the default). */
+	conditions?: ExamConditions;
+	/** The target assessment's name ("Midterm 2"), when the session is for one. */
+	target?: string;
 }
 
 export const COURSE_MODE_LABEL: Record<CourseMode, string> = {
@@ -172,6 +193,8 @@ export interface CourseContextDetails {
 	title: string;
 	mode: CourseMode;
 	skills: Array<{ id: string; name: string; statement: string }>;
+	/** Class redesign phase 1: the session's target conditions when it started (absent: none known). */
+	conditions?: ExamConditions;
 }
 
 const stateLabel = (s: SessionSkill) => {
@@ -189,6 +212,8 @@ export function newCourseContextMessage(opts: {
 	background?: readonly SessionSkill[];
 	propositions: readonly GraphContextPick[];
 	chains: readonly string[];
+	/** Class redesign phase 1: the target's conditions, carried on the card's details (no marker text). */
+	conditions?: ExamConditions;
 }): LhMarkerMessage {
 	const marker = newGraphContextMessage(opts.propositions, opts.chains);
 	const lines = [
@@ -219,6 +244,7 @@ export function newCourseContextMessage(opts: {
 		title: opts.courseTitle,
 		mode: opts.mode,
 		skills: opts.skills.map((s) => ({ id: s.id, name: s.name, statement: s.statement })),
+		...(opts.conditions ? { conditions: opts.conditions } : {}),
 	};
 	return {
 		...marker,
@@ -245,10 +271,12 @@ export function courseSessionTitle(mode: CourseMode, courseTitle: string, skills
 export function courseFirstMessage(
 	mode: CourseMode,
 	courseTitle: string,
-	skills: readonly { name: string; statement: string }[],
+	skills: readonly { name: string; statement: string; fromOtherClass?: boolean }[],
 	language: LessonLanguage = "en",
 	retest = false,
 ): string {
+	// CR1 review fix 9: a check's "I know this from another course" only when it does
+	const elsewhere = skills[0]?.fromOtherClass === true;
 	if (retest && mode === "placement") return language === "nb" ? `Ny nivåtest for ${courseTitle}: bare det jeg ikke har lært eller må repetere` : `Retest for ${courseTitle}: only what I have not learned or need to review`;
 	if (language === "nb") {
 		switch (mode) {
@@ -261,7 +289,7 @@ export function courseFirstMessage(
 			case "placement":
 				return `Nivåtest for ${courseTitle}`;
 			case "check":
-				return `Jeg kan dette fra et annet kurs. Sjekk at jeg kan bruke det i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
+				return elsewhere ? `Jeg kan dette fra et annet kurs. Sjekk at jeg kan bruke det i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}` : `Gi meg en kort sjekk på dette i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
 			case "ask":
 				return "";
 		}
@@ -276,7 +304,7 @@ export function courseFirstMessage(
 		case "placement":
 			return `Placement test for ${courseTitle}`;
 		case "check":
-			return `I already know this from another course — check that I can use it in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
+			return elsewhere ? `I already know this from another course — check that I can use it in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}` : `Give me a short check on this in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
 		// an Ask session opens on an empty composer: the learner's own question is the first message
 		case "ask":
 			return "";
@@ -332,6 +360,9 @@ export function coursePromptSection(
 	recentSolved: readonly RecentSolvedForPrompt[] = [],
 	/** The skill's vocabulary block (WP5, core/coverage-ledger.ts vocabularySection); absent or "" adds nothing. */
 	vocabulary?: string,
+	/** Class redesign phase 1: the session's target and its conditions, read by the depth, format and sources blocks
+	 *  (each skill's depth and sources ride `skills`). */
+	grounding: CourseSectionGrounding = {},
 ): string {
 	const body: string[] = [];
 	if (mode === "ask") {
@@ -346,9 +377,11 @@ export function coursePromptSection(
 			"The session context lists the skill's prerequisites and their state, and the propositions from the learner's graph it rests on — probe from there.",
 			"",
 			`OPENER: when the context lists prerequisite skills the learner has already learned, open the teaching (after the plan is approved, before the first step) with one or two SHORT questions on them, each posed with \`explain\` and type "recall" and \`skill\` set to that skill's id: a fresh case, written by the learner, no hint. They are retrieval practice on earlier skills, and a separate grader rates them when the lesson finishes, so a good answer strengthens that skill's memory and a miss brings its review forward. React to the answer briefly (what was right, the one thing missed) and go on; never turn an opener into a lesson. When the context lists no learned prerequisite, there is no opener.`,
-			`FINISHING: a lesson ends with ONE final problem, posed with \`explain\` and type "final". Pose it when the plan is taught, or at once when the learner asks to finish. It is a fresh case that takes the whole skill as its statement says, at the level the course's past exams ask when the sources hold any. It is unaided: give no hint, no method reminder and no partial answer in its lead, and none while it is open. Its statement may print what the past exams print for that kind of problem: reference formulas and the problem's own givens. It never prints a partial result, a method choice or a hint. Pace never removes it, but a faster pace makes it smaller.`,
+			`FINISHING: a lesson ends with ONE final problem, posed with \`explain\` and type "final". Pose it when the plan is taught, or at once when the learner asks to finish. It is a fresh case ${skill?.depth ? "at the skill's REQUIRED DEPTH (below) and in the exam's format, at the level the class's exams ask" : "that takes the whole skill as its statement says, at the level the course's past exams ask when the sources hold any"}. It is unaided: give no hint, no method reminder and no partial answer in its lead, and none while it is open. Its statement may print what the past exams print for that kind of problem: reference formulas and the problem's own givens. It never prints a partial result, a method choice or a hint. Pace never removes it, but a faster pace makes it smaller.`,
 			`After the answer, say what was right and wrong, then call \`${FINISH_LESSON_TOOL}\`. A separate grader rates the final problem. If it was not solved (or the learner did not know), the lesson is not finished: teach the gap, then pose a NEW final problem on a different case (never the one you just explained). Never pose a question after a finish that went through.`,
 			"A finish that goes through logs the lesson and makes the skill learned at the grader's rating, which unlocks the skills that build on it; spaced practice and review make it known later.",
+			"",
+			...lessonGroundingLines(skill, grounding.conditions, grounding.target),
 		);
 	} else if (mode === "placement") {
 		if (retest) {
@@ -377,10 +410,21 @@ export function coursePromptSection(
 		if (mode === "practice") {
 			body.push(`Work through the session's skills in the order listed (it is mixed on purpose, so that skills are practiced between one another): give each skill at least one problem before returning to any. When the arc is complete — or the learner says they are done — close in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`);
 		} else if (mode === "check") {
+			const checked = skills[0];
+			// CR1 review fix 9: a check may be on a skill never learned (the learner asked to check it without a lesson); the
+			// cross-class wording only when the skill comes from another class
+			const opening = checked?.fromOtherClass
+				? "CONTEXT CHECK — the learner already has this skill from another course. This is a SHORT session, not a lesson: confirm the skill works for them in THIS course's context."
+				: checked && !checked.learned
+					? "SHORT CHECK — the learner has not learned this skill in this app yet and asked to check it without a lesson (they may know it already). This is a SHORT session, not a lesson: find out whether they can do it the way this course asks."
+					: "SHORT CHECK — the learner has this skill already. This is a SHORT session, not a lesson: confirm it still works for them the way this course asks.";
+			const pause = checked?.fromOtherClass
+				? "- In the pause after it, explain briefly only what is different here — notation, conventions, pitfalls particular to this course. Never re-teach the skill."
+				: "- In the pause after it, say briefly what was right and what was missing, in this course's notation and conventions. Never turn it into a lesson.";
 			body.push(
-				"CONTEXT CHECK — the learner already has this skill from another course. This is a SHORT session, not a lesson: confirm the skill works for them in THIS course's context.",
+				opening,
 				"- Pose one problem (two at most) framed the way this course uses the skill: its material, notation, conventions and typical tasks.",
-				"- In the pause after it, explain briefly only what is different here — notation, conventions, pitfalls particular to this course. Never re-teach the skill.",
+				pause,
 				`- Once they have shown it, wrap up in two or three sentences, call \`${FINISH_SESSION_TOOL}\`, and pose nothing more. If a problem reveals a real gap, say so plainly and recommend a Learn session on the skill instead of stretching this one.`,
 			);
 		} else {
@@ -390,6 +434,7 @@ export function coursePromptSection(
 				`When every skill has been tested (and at most one retest after a taught problem), wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`,
 			);
 		}
+		body.push("", ...practiceGroundingLines(skills, grounding.conditions, grounding.target));
 	}
 	if (mode === "practice" || mode === "review") body.push(...missedBlock(missed), ...recentSolvedBlock(recentSolved));
 	if (vocabulary && mode !== "ask") body.push("", vocabulary);

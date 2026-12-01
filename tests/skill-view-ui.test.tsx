@@ -198,6 +198,13 @@ test("Locked is one closed group at the end, listing the locked skills", async (
 	assert.ok(groups.indexOf("course-locked") > groups.indexOf("course-known"), "after Known, at the end of the list");
 });
 
+test("class redesign phase 1: a locked row offers Learn and Practice (what it builds on is advice, not a lock)", async () => {
+	await mount();
+	await expand("a");
+	assert.ok(byTestId("practice-a"), "Practice on the locked skill");
+	assert.ok(byTestId("learn-a"), "Learn too");
+});
+
 test("a band on the bar narrows the list to the matching skills; clear-band brings the groups back", async () => {
 	await mount();
 	await click("strip-known");
@@ -295,7 +302,7 @@ test("the due figure reads now, tomorrow, days, or a dash", () => {
 	assert.equal(dueShort({ learned: true, reviewAt: "2026-11-17T12:00:00Z" }, at), "3 days");
 });
 
-test("row buttons live in the opened detail: next up gets Learn and Practice, learned-not-known gets Practice and Learn again, a known or context-check skill gets Practice (a context-check skill also Quick check)", async () => {
+test("row buttons live in the opened detail: next up gets Learn, Practice and Check, learned-not-known gets Practice and Learn again, a known or context-check skill gets Practice (a context-check skill also Quick check)", async () => {
 	// e: next up. f: from another course (contextCheck), learned and known as the server sends it. g: learned, not known. h: known.
 	const extra: CoursePayload = {
 		course: { id: "course_b", title: "Extra", createdAt: "t", updatedAt: "t", status: "active", skills: ["e", "f", "g", "h"] },
@@ -341,10 +348,11 @@ test("row buttons live in the opened detail: next up gets Learn and Practice, le
 	assert.equal(has("learn-e") || has("practice-e"), false, "a closed row shows no buttons");
 	await expand("e");
 	assert.ok(has("learn-e") && has("practice-e"), "next up E shows Learn and Practice");
-	assert.equal(has("check-e"), false, "next up E has no quick check");
+	assert.ok(has("check-e"), "and (CR1 final pass) a Check: a skill never learned may be checked");
 	await click("learn-e");
 	await click("practice-e");
-	assert.deepEqual(calls, [["learn", "e"], ["practice", "e"]], "E's buttons start learn and practice on E");
+	await click("check-e");
+	assert.deepEqual(calls, [["learn", "e"], ["practice", "e"], ["check", "e"]], "E's buttons start learn, practice and a check on E");
 
 	await expand("g");
 	assert.ok(has("practice-g") && has("learn-g"), "learned-not-known G shows Practice and Learn again");
@@ -378,7 +386,7 @@ async function tapRow(skillId: string): Promise<void> {
 	});
 }
 
-test("Choose skills: a tap ticks instead of opening, a locked skill cannot be ticked, Practice starts one session on the set", async () => {
+test("Choose skills: a tap ticks instead of opening, a locked skill can be ticked too (class redesign phase 1), Practice starts one session on the set", async () => {
 	const sets: string[][] = [];
 	host = document.createElement("div");
 	document.body.append(host);
@@ -413,8 +421,10 @@ test("Choose skills: a tap ticks instead of opening, a locked skill cannot be ti
 	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen");
 	assert.ok(byTestId("choose-box-d"), "each row shows a box while choosing");
 
-	await tapRow("a"); // locked: not selectable
-	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen", "a locked skill stays unticked");
+	await tapRow("a"); // locked: selectable now (its prerequisites are advice, not a lock)
+	assert.equal(byTestId("choose-count")?.textContent, "3 skills chosen", "a locked skill can be ticked");
+	await tapRow("a");
+	assert.equal(byTestId("choose-count")?.textContent, "2 skills chosen");
 
 	await tapRow("c"); // untick
 	assert.equal(byTestId("choose-count")?.textContent, "1 skill chosen");

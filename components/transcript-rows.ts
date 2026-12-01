@@ -53,6 +53,11 @@ const CHANGE_TOOLS: ReadonlySet<string> = new Set([
 	"skill_focus_set",
 	// WP11 review 1, finding 11: a re-draft has its card too
 	"skill_map_redraft",
+	// class redesign phase 1 (S5): depth and exam conditions
+	"skill_depth_set",
+	"assessment_conditions_set",
+	// class redesign phase 1 (S4): what one feedback changed (a grouped card)
+	"feedback_apply",
 ]);
 
 /** Tools that pose a question: the dock shows them live, the transcript only once answered. */

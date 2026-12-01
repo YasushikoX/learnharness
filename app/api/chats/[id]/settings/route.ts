@@ -6,7 +6,7 @@ import {
 	stores,
 	validateChatSettings,
 } from "@/src/server";
-import type { ChatSettings } from "@/src/core";
+import { emit, type ChatSettings } from "@/src/core";
 
 /**
  * The per-chat model control (model-control wave): replace-whole settings —
@@ -55,5 +55,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	if (held?.heldFeedback) settings.heldFeedback = held.heldFeedback;
 	else delete settings.heldFeedback;
 	stores.chatStore.saveSettings(id, settings);
+	// S4 review 10: a change card about this session's own pace or problem size reads its status again
+	emit("record-changed", { chatId: id });
 	return Response.json({ settings });
 }

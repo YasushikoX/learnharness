@@ -6,7 +6,7 @@
  * review and placement take the course's due / all skills. The client opens
  * /chat/<id>?prompt=<prompt>.
  */
-import { createCourseSession, parsePaceField } from "@/src/server";
+import { createCourseSession, parsePaceField, requestTimeZone } from "@/src/server";
 import { COURSE_MODES, type CourseMode, type Pace } from "@/src/core";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +32,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
 		pace = parsed.pace;
 	}
-	const result = createCourseSession(id, mode, skillId, pace, skillIds, body?.retest === true);
+	const result = createCourseSession(id, mode, skillId, pace, skillIds, body?.retest === true, requestTimeZone(req));
 	return result.ok ? Response.json(result.value, { status: 201 }) : Response.json({ error: result.error }, { status: result.status });
 }
