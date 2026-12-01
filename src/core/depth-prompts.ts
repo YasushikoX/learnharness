@@ -1,0 +1,244 @@
+/**
+ * Class redesign phase 1 (council/class-logic/PLAN.md, spec §3): what a class session is told about DEPTH, the exam's
+ * CONDITIONS and FORMAT, and the class's own SOURCES for each skill. PURE, browser-safe. The course section
+ * (core/course-session.ts) renders these blocks; the per-depth text lives here so the teacher's and the practice agent's
+ * base prompts stay readable.
+ *
+ * Owner rules (Jake, 2026-11-30): when unsure, over-teach rather than under-teach (an estimated depth or a struggling
+ * learner leans deeper); ask like the profs do (the format follows the class's real exams); everything comes from the
+ * class's files (sessions read the cited pages before they teach or ask).
+ *
+ * Every input is optional: no depth, no conditions and no sources still render a sensible section.
+ */
+
+import { DEFAULT_FORMAT, DEPTH_LABELS, type Depth, type ExamConditions, type FormatMix, type ResolvedDepth } from "./depth.ts";
+import { courseLectures, type FileForLectures } from "./lectures.ts";
+
+// ─── source pointers ─────────────────────────────────────────────────────────
+
+/** Where the class's files teach one skill: the skill map's cite (WP9 `skillCites`, "Lecture 3 slides p. 4-7") and the
+ *  lectures it is placed in, with their files (ids for `material_read`, names for the reader). */
+export interface SkillSources {
+	cite?: string;
+	lectures?: Array<{ title: string; materials: Array<{ id: string; name: string }> }>;
+}
+
+/** The most lectures, and files per lecture, one skill's pointer lists (the prompt stays short; the tools find the rest). */
+export const SOURCE_LECTURES_MAX = 3;
+export const SOURCE_FILES_MAX = 4;
+
+/** Each skill's source pointers in a class, from its stored cites and lectures. Pure. A skill with nothing linked is
+ *  left out of the map. */
+export function skillSourcesOf(
+	course: { skillCites?: Record<string, string>; lectures?: unknown; language?: string },
+	files: readonly FileForLectures[],
+	skillIds: readonly string[],
+): Map<string, SkillSources> {
+	const names = new Map(files.map((f) => [f.id, f.name]));
+	const lectures = courseLectures(course, files);
+	const out = new Map<string, SkillSources>();
+	for (const id of skillIds) {
+		const cite = course.skillCites?.[id]?.trim();
+		const placed = lectures
+			.filter((l) => l.skillIds.includes(id))
+			.slice(0, SOURCE_LECTURES_MAX)
+			.map((l) => ({
+				title: l.n !== undefined && !/\d/.test(l.title) ? `${l.n}: ${l.title}` : l.title,
+				materials: l.materialIds.flatMap((m) => (names.has(m) ? [{ id: m, name: names.get(m)! }] : [])).slice(0, SOURCE_FILES_MAX),
+			}));
+		if (!cite && placed.length === 0) continue;
+		out.set(id, { ...(cite ? { cite } : {}), ...(placed.length > 0 ? { lectures: placed } : {}) });
+	}
+	return out;
+}
+
+/** One skill's pointers as one line of the SOURCES block. */
+export function sourcesText(s: SkillSources | undefined): string {
+	const parts: string[] = [];
+	if (s?.cite) parts.push(`the skill map cites "${s.cite}"`);
+	for (const l of s?.lectures ?? []) {
+		const files = l.materials.map((m) => `${m.id} "${m.name}"`).join(", ");
+		parts.push(`lecture "${l.title}"${files ? ` (files: ${files})` : " (no files linked)"}`);
+	}
+	return parts.length > 0 ? parts.join(" · ") : "no pages linked yet: search the class's files for it (`material_search`)";
+}
+
+// ─── depth ───────────────────────────────────────────────────────────────────
+
+/** "Apply (estimated)", "Recall (from the exams: Exam 2024 task 3 asks to state it)", "Derive (the learner set it)". */
+export function depthTag(d: ResolvedDepth): string {
+	const label = DEPTH_LABELS[d.depth];
+	const why = d.reason ? `: ${d.reason.replace(/\s+/g, " ").trim()}` : "";
+	if (d.source === "learner") return `${label} (the learner set it${why})`;
+	if (d.source === "exams") return `${label} (from the class's exams${why})`;
+	return `${label} (estimated${why})`;
+}
+
+/** The depths in one line, for the block's head. */
+const DEPTH_SCALE = "recognize < recall < apply < derive";
+
+/** How a LESSON teaches at each depth (the teacher). `derive` is the full method of the base prompt. */
+export const LESSON_DEPTH_RULES: Record<Depth, string> = {
+	derive:
+		"DERIVE: the full method above. Build from the unconditional truths and let the learner discover each step (the planning section's minimal tree, every step checked). The final problem asks them to derive, prove or explain why, the way the class's exams do.",
+	apply:
+		"APPLY: teach the class's method for USING it, directly, not its derivation. (1) The cue: when this method applies and how to tell such a task. (2) ONE worked example from the class's own material (a lecture example, a homework or past-exam item), in the class's notation, each step with its reason in a line. (3) The learner solves one themselves. Teach prerequisites only as far as this problem needs them. The plan is that short path (cue, worked example, their solve, then a second case if the first was shaky), not a first-principles tree. The final problem is a fresh task of the kind the exams set, solved by the method.",
+	recall:
+		"RECALL: the learner must state it from memory (a definition, formula, fact, list or name). Chunk it into small pieces, give each a memory hook (a picture, a contrast with its neighbour, a mnemonic, where it shows up in the class), and run quick retrieval checks (`explain` with type \"recall\") with something else in between, each in a fresh wording. No derivations. The final problem asks them to state or write it out unaided, from a fresh cue.",
+	recognize:
+		"RECOGNIZE: the learner must tell what it is when they meet it. Teach what it is and how to tell it apart from its neighbours (the cue that separates them), with one example and one near-miss from the class's material, then one check. No derivations, no procedure drill. The final problem asks them to identify or pick it among close alternatives.",
+};
+
+/** How PRACTICE and checks pose items at each depth. */
+export const PRACTICE_DEPTH_RULES: Record<Depth, string> = {
+	recognize: "recognize: items that make them tell it apart (which concept, case or method applies here, and why not the neighbour); multiple choice suits this. Never ask them to compute or derive it.",
+	recall: "recall: items that ask them to state it from memory (the definition, formula, fact or list) from a fresh cue that does not give it away. No derivations, no long computations.",
+	apply: "apply: exam-style tasks solved by the method (Find, Compute, Solve, Decide and justify), with the givens printed. The derivation is not asked.",
+	derive: "derive: tasks that ask them to derive, prove or explain why, the way the class's exams do, beside tasks that apply it.",
+};
+
+/** The owner's tie rule, as the sessions read it. */
+const LEAN_DEEPER =
+	"When a depth is estimated, or the learner struggles, lean deeper: add the explanation or the why rather than skip it (over-teach rather than under-teach).";
+
+const LEAN_DEEPER_PRACTICE =
+	"When a depth is estimated, or the learner struggles, lean deeper: pose at the deeper of two plausible depths, and in the pause add the why rather than skip it (over-teach rather than under-teach).";
+
+/** Who wins (spec §5): the class's teaching notes, then the learner's depth and conditions, then the exams', then an estimate,
+ *  then the general learner profile and the default method. */
+const PRECEDENCE =
+	"Precedence: the class's teaching notes win over everything here; a depth or condition the learner set wins over one read from the exams, which wins over an estimate; all of them win over the general learner profile and the default method.";
+
+// ─── conditions and format ───────────────────────────────────────────────────
+
+/** A stored value read defensively (the course section may get a raw record from another build): finite shares in 0-1. */
+const share = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+/** The non-empty strings of a stored list, trimmed. */
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.replace(/\s+/g, " ").trim()) : []);
+
+/** A format mix that says something (some share above zero), else undefined. */
+function readFormat(f: unknown): FormatMix | undefined {
+	if (typeof f !== "object" || f === null) return undefined;
+	const raw = f as Record<string, unknown>;
+	const mix = { open: share(raw.open), mc: share(raw.mc), other: share(raw.other) };
+	return mix.open + mix.mc + mix.other > 0 ? mix : undefined;
+}
+
+/** "about 85% open response, 15% multiple choice". Shares of zero are left out. */
+export function formatMixText(f: FormatMix): string {
+	const mix = readFormat(f) ?? DEFAULT_FORMAT;
+	const parts = [
+		mix.open > 0 ? `${pct(mix.open)} open response` : "",
+		mix.mc > 0 ? `${pct(mix.mc)} multiple choice` : "",
+		mix.other && mix.other > 0 ? `${pct(mix.other)} other formats` : "",
+	].filter(Boolean);
+	return `about ${parts.join(", ")}`;
+}
+
+/** The conditions as one line: "aids: formula sheet, calculator · given on the exam: … · 90 minutes · working must be
+ *  shown". Empty when nothing but the format is known. */
+export function conditionsText(c: ExamConditions): string {
+	const parts: string[] = [];
+	const aids = texts(c.aids);
+	const given = texts(c.givenFormulas);
+	if (aids.length > 0) parts.push(`aids allowed: ${aids.join(", ")}`);
+	if (given.length > 0) parts.push(`printed on the exam: ${given.join("; ")}`);
+	if (typeof c.minutes === "number" && c.minutes > 0) parts.push(`${Math.round(c.minutes)} minutes`);
+	if (c.showWork === true) parts.push("full marks need the working shown");
+	if (c.showWork === false) parts.push("the answer alone is marked");
+	return parts.join(" · ");
+}
+
+const sourceWord = (c: ExamConditions) => (c.source === "learner" ? "the learner set it" : c.source === "exams" ? "from the class's exams" : "estimated");
+
+/** The EXAM CONDITIONS and QUESTION FORMAT lines of a course section. `target` names what the session is for ("Midterm
+ *  2"); absent, the conditions are the class's. With no conditions the format is the default mix, said to be one. */
+export function conditionsBlock(mode: "learn" | "practice", conditions?: ExamConditions, target?: string): string[] {
+	const lines: string[] = [];
+	const whose = target ? `"${target}"` : "the class's exams";
+	const text = conditions ? conditionsText(conditions) : "";
+	if (conditions && text) lines.push(`EXAM CONDITIONS for ${whose} (${sourceWord(conditions)}): ${text}.`);
+	if (conditions && texts(conditions.givenFormulas).length > 0) {
+		lines.push("A formula printed on the exam is never a recall item: print it in your problems too, and test using it, not remembering it.");
+	}
+	if (conditions?.showWork === true) lines.push("Ask for the working, and judge it, the way the exam's marking does.");
+	const format = readFormat(conditions?.format);
+	const mix = format && conditions ? `${formatMixText(format)} (${sourceWord(conditions)})` : `${formatMixText(DEFAULT_FORMAT)} (no exam format known yet: the default)`;
+	const mostlyMc = format ? format.mc > format.open + (format.other ?? 0) : false;
+	if (mode === "practice") {
+		lines.push(
+			`QUESTION FORMAT: ask like the class's exams do. ${whose === "the class's exams" ? "Its exams are" : `${whose} is`} ${mix}. ` +
+				(mostlyMc
+					? "Pose mostly multiple-choice items built the way the exam's are (plausible distractors from real mistakes), with some open items to check the reasoning."
+					: "Pose mainly open-response problems written out the way the exam writes them; a multiple-choice item (the options listed A, B, C, D in the statement) is fine as a quick recall or recognize warm-up, never the main diet."),
+		);
+	} else {
+		lines.push(
+			`QUESTION FORMAT: ${whose === "the class's exams" ? "the class's exams are" : `${whose} is`} ${mix}. Write the final problem, and any worked example, in that format and the exam's wording.`,
+		);
+	}
+	return lines;
+}
+
+// ─── the course section's blocks ─────────────────────────────────────────────
+
+/** One session skill as these blocks read it. */
+export interface GroundedSkill {
+	id: string;
+	name: string;
+	depth?: ResolvedDepth;
+	sources?: SkillSources;
+}
+
+/** The rule for reading the class's own pages before teaching or asking (spec §3). */
+const READ_RULE =
+	"Before your FIRST explanation or problem on a skill, read its pages: `material_read` on the file and pages named (or `material_search` in it), and `lecture_note_search` for that lecture's notes when you have it. Do it once per skill in this session, not again. Facts, definitions, notation and the kind of task come from the class's files, not from memory: teach and ask in the class's notation and the way its lectures do it. If the pointer does not hold the skill, search the files for it and use what you find.";
+
+const READ_RULE_NONE =
+	"SOURCES: no pages are linked to this session's skills yet. When you have `material_search`, search the class's files for each skill before your FIRST explanation or problem on it (once per skill in this session) and read what you find. Facts, definitions, notation and the kind of task come from the class's files, not from memory: teach and ask in the class's notation and the way its lectures do it.";
+
+/** The depth, format and sources blocks of a Learn lesson (one skill). */
+export function lessonGroundingLines(skill: GroundedSkill | undefined, conditions?: ExamConditions, target?: string): string[] {
+	if (!skill) return [];
+	const lines: string[] = [];
+	if (skill.depth) {
+		lines.push(
+			`REQUIRED DEPTH (${DEPTH_SCALE}): ${depthTag(skill.depth)}. Teach to this depth, and make the final problem ask at it, not "the whole skill" at every depth.`,
+			LESSON_DEPTH_RULES[skill.depth.depth],
+			skill.depth.source === "estimated" ? `This depth is an estimate. ${LEAN_DEEPER}` : LEAN_DEEPER,
+			PRECEDENCE,
+			"",
+		);
+	}
+	lines.push(...conditionsBlock("learn", conditions, target), "");
+	if (skill.sources) lines.push(`SOURCES for ${skill.name}: ${sourcesText(skill.sources)}.`, READ_RULE);
+	else lines.push(READ_RULE_NONE);
+	return lines;
+}
+
+/** The depth, format and sources blocks of a practice-kind session (practice, review, context check). */
+export function practiceGroundingLines(skills: readonly GroundedSkill[], conditions?: ExamConditions, target?: string): string[] {
+	const lines: string[] = [];
+	const withDepth = skills.filter((s) => s.depth);
+	if (withDepth.length > 0) {
+		const used = [...new Set(withDepth.map((s) => s.depth!.depth))];
+		lines.push(
+			`REQUIRED DEPTH (${DEPTH_SCALE}): pose each problem at the depth the class needs for the skills it tags (a problem tagging several asks each at least at its own), and set the \`problem\` call's \`depth\` to the depth you posed it at.`,
+			...withDepth.map((s) => `- [${s.id}] ${s.name}: ${depthTag(s.depth!)}`),
+			"At each depth:",
+			...used.map((d) => `- ${PRACTICE_DEPTH_RULES[d]}`),
+			LEAN_DEEPER_PRACTICE,
+			PRECEDENCE,
+			"",
+		);
+	}
+	lines.push(...conditionsBlock("practice", conditions, target), "");
+	const sourced = skills.filter((s) => s.sources);
+	if (sourced.length > 0) {
+		lines.push("SOURCES: where the class's files teach each skill.", ...skills.map((s) => `- [${s.id}] ${s.name}: ${sourcesText(s.sources)}`), READ_RULE);
+	} else if (skills.length > 0) {
+		lines.push(READ_RULE_NONE);
+	}
+	return lines;
+}

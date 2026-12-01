@@ -14,6 +14,7 @@
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseMode } from "./contracts/course.ts";
 import type { ExamConditions, ResolvedDepth } from "./depth.ts";
+import { lessonGroundingLines, practiceGroundingLines, type SkillSources } from "./depth-prompts.ts";
 import type { SkillWeightValue } from "./exam-plan.ts";
 import type { LessonLanguage } from "./language.ts";
 import { newGraphContextMessage, newMessageId, type GraphContextPick, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
@@ -144,18 +145,23 @@ export interface SessionSkill {
 	requires?: readonly string[];
 	/** Exam priority weight (0–3; placement context when exam weights exist). */
 	priority?: SkillWeightValue;
-	/** Class redesign phase 1: how deep this session needs the skill (core/depth.ts resolveDepth, for the session's
-	 *  target assessment when it covers the skill). Plain data for the course section; absent renders nothing. */
+	/** Class redesign phase 1 (core/depth.ts resolveDepth; server/courses.ts sessionDepthsOf): how deep the session's
+	 *  target assessment (when it covers the skill), else the class, needs the skill. Absent: the section says nothing
+	 *  about depth. */
 	depth?: ResolvedDepth;
+	/** Class redesign phase 1 (core/depth-prompts.ts skillSourcesOf): where the class's files teach it. */
+	sources?: SkillSources;
 }
 
-/** Class redesign phase 1: the assessment a course session works toward and how it is sat (server/courses.ts
- *  sessionTargetOf / sessionConditionsOf). Plain data for the course section; every field optional. */
-export interface CourseSessionTarget {
-	/** The target assessment, when the session has one. */
-	assessment?: { id: string; kind: string; title: string; date?: string };
-	/** Its own conditions, else the class-wide ones. */
+/** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
+ *  sessionConditionsOf). Every field optional: absent, the section still renders (the default format, said to be one;
+ *  the rule to search the files). */
+export interface CourseSectionGrounding {
+	/** ONE source of truth: the target assessment's own conditions, else the class's (`CourseRecord.examConditions`);
+	 *  absent when neither is set (the section then names DEFAULT_FORMAT as the default). */
 	conditions?: ExamConditions;
+	/** The target assessment's name ("Midterm 2"), when the session is for one. */
+	target?: string;
 }
 
 export const COURSE_MODE_LABEL: Record<CourseMode, string> = {
@@ -350,8 +356,9 @@ export function coursePromptSection(
 	recentSolved: readonly RecentSolvedForPrompt[] = [],
 	/** The skill's vocabulary block (WP5, core/coverage-ledger.ts vocabularySection); absent or "" adds nothing. */
 	vocabulary?: string,
-	/** Class redesign phase 1: the session's target and its conditions (data only; each skill's depth rides `skills`). */
-	_target?: CourseSessionTarget,
+	/** Class redesign phase 1: the session's target and its conditions, read by the depth, format and sources blocks
+	 *  (each skill's depth and sources ride `skills`). */
+	grounding: CourseSectionGrounding = {},
 ): string {
 	const body: string[] = [];
 	if (mode === "ask") {
@@ -366,9 +373,11 @@ export function coursePromptSection(
 			"The session context lists the skill's prerequisites and their state, and the propositions from the learner's graph it rests on — probe from there.",
 			"",
 			`OPENER: when the context lists prerequisite skills the learner has already learned, open the teaching (after the plan is approved, before the first step) with one or two SHORT questions on them, each posed with \`explain\` and type "recall" and \`skill\` set to that skill's id: a fresh case, written by the learner, no hint. They are retrieval practice on earlier skills, and a separate grader rates them when the lesson finishes, so a good answer strengthens that skill's memory and a miss brings its review forward. React to the answer briefly (what was right, the one thing missed) and go on; never turn an opener into a lesson. When the context lists no learned prerequisite, there is no opener.`,
-			`FINISHING: a lesson ends with ONE final problem, posed with \`explain\` and type "final". Pose it when the plan is taught, or at once when the learner asks to finish. It is a fresh case that takes the whole skill as its statement says, at the level the course's past exams ask when the sources hold any. It is unaided: give no hint, no method reminder and no partial answer in its lead, and none while it is open. Its statement may print what the past exams print for that kind of problem: reference formulas and the problem's own givens. It never prints a partial result, a method choice or a hint. Pace never removes it, but a faster pace makes it smaller.`,
+			`FINISHING: a lesson ends with ONE final problem, posed with \`explain\` and type "final". Pose it when the plan is taught, or at once when the learner asks to finish. It is a fresh case ${skill?.depth ? "at the skill's REQUIRED DEPTH (below) and in the exam's format, at the level the class's exams ask" : "that takes the whole skill as its statement says, at the level the course's past exams ask when the sources hold any"}. It is unaided: give no hint, no method reminder and no partial answer in its lead, and none while it is open. Its statement may print what the past exams print for that kind of problem: reference formulas and the problem's own givens. It never prints a partial result, a method choice or a hint. Pace never removes it, but a faster pace makes it smaller.`,
 			`After the answer, say what was right and wrong, then call \`${FINISH_LESSON_TOOL}\`. A separate grader rates the final problem. If it was not solved (or the learner did not know), the lesson is not finished: teach the gap, then pose a NEW final problem on a different case (never the one you just explained). Never pose a question after a finish that went through.`,
 			"A finish that goes through logs the lesson and makes the skill learned at the grader's rating, which unlocks the skills that build on it; spaced practice and review make it known later.",
+			"",
+			...lessonGroundingLines(skill, grounding.conditions, grounding.target),
 		);
 	} else if (mode === "placement") {
 		if (retest) {
@@ -410,6 +419,7 @@ export function coursePromptSection(
 				`When every skill has been tested (and at most one retest after a taught problem), wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`,
 			);
 		}
+		body.push("", ...practiceGroundingLines(skills, grounding.conditions, grounding.target));
 	}
 	if (mode === "practice" || mode === "review") body.push(...missedBlock(missed), ...recentSolvedBlock(recentSolved));
 	if (vocabulary && mode !== "ask") body.push("", vocabulary);

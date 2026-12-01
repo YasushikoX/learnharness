@@ -260,8 +260,16 @@ const LEARN_BTN = buttonVariants({ variant: "secondary", size: "sm" });
  * course's skill names are read once per mount; any failure renders nothing.
  * Starting a Learn session changes no mastery — the review resumes from the
  * Next problem chip. */
+/** Class redesign phase 1: which missed skills a concluded problem offers a Learn lesson on, and which it offers to
+ *  practice again later instead. A `recall` or `recognize` skill is a fact to re-ask, not a lesson (its miss already
+ *  brings its review forward); `apply`, `derive` and an unknown depth keep Learn (owner: over-teach when unsure). Pure. */
+export function conclusionOffers<T extends { id: string; name: string; depth?: unknown }>(targets: readonly T[]): { learn: T[]; later: T[] } {
+	const later = targets.filter((t) => t.depth === "recall" || t.depth === "recognize");
+	return { learn: targets.filter((t) => !later.includes(t)), later };
+}
+
 function LearnSkillButtons({ chatId, skillIds }: { chatId: string; skillIds: string[] }) {
-	const [course, setCourse] = useState<{ courseId: string; skills: Array<{ id: string; name: string }> } | null>(null);
+	const [course, setCourse] = useState<{ courseId: string; skills: Array<{ id: string; name: string; depth?: unknown }> } | null>(null);
 	const key = skillIds.join("|");
 	useEffect(() => {
 		if (key === "") return;
@@ -270,7 +278,7 @@ function LearnSkillButtons({ chatId, skillIds }: { chatId: string; skillIds: str
 			.then((r) => (r.ok ? (r.json() as Promise<{ courseId?: unknown; skills?: unknown } | null>) : null))
 			.then((body) => {
 				if (alive && body && typeof body.courseId === "string" && Array.isArray(body.skills)) {
-					setCourse({ courseId: body.courseId, skills: body.skills as Array<{ id: string; name: string }> });
+					setCourse({ courseId: body.courseId, skills: body.skills as Array<{ id: string; name: string; depth?: unknown }> });
 				}
 			})
 			.catch(() => {});
@@ -281,9 +289,30 @@ function LearnSkillButtons({ chatId, skillIds }: { chatId: string; skillIds: str
 	if (!course) return null;
 	const targets = skillIds
 		.map((id) => course.skills.find((s) => s.id === id))
-		.filter((s): s is { id: string; name: string } => s !== undefined);
+		.filter((s): s is { id: string; name: string; depth?: unknown } => s !== undefined);
 	if (targets.length === 0) return null;
-	return <LearnSkillRow courseId={course.courseId} skills={targets} />;
+	const { learn, later } = conclusionOffers(targets);
+	return (
+		<>
+			{learn.length > 0 && <LearnSkillRow courseId={course.courseId} skills={learn} />}
+			{later.length > 0 && <PracticeLaterNote skills={later} />}
+		</>
+	);
+}
+
+/* PRACTICE AGAIN LATER (class redesign phase 1): a missed recall or recognize skill is a fact to re-ask, not a lesson.
+ * The miss already brings its review forward (and a practice session re-asks a revealed fact before it ends), so the card
+ * says so instead of offering a full Learn lesson. */
+export function PracticeLaterNote({ skills }: { skills: ReadonlyArray<{ id: string; name: string }> }) {
+	return (
+		<div className="mt-3 space-y-1 text-xs text-muted-foreground">
+			{skills.map((s) => (
+				<div key={s.id} data-testid={`practice-later-${s.id}`}>
+					{`Practice ${s.name} again later: a missed fact comes back soon in Review.`}
+				</div>
+			))}
+		</div>
+	);
 }
 
 function LearnSkillRow({ courseId, skills }: { courseId: string; skills: Array<{ id: string; name: string }> }) {

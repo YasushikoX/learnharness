@@ -21,7 +21,7 @@ const renderToStaticMarkup = (node: React.ReactElement) => renderBare(<Interacti
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-learn-skill-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
-const { ConcludeCard, learnableSkillIds } = await import("../components/practice-cards.tsx");
+const { ConcludeCard, PracticeLaterNote, conclusionOffers, learnableSkillIds } = await import("../components/practice-cards.tsx");
 const { ChatActionsContext } = await import("../components/chat.tsx");
 const { courseStore } = await import("../src/store/courses.ts");
 const { chatStore } = await import("../src/store/chats.ts");
@@ -167,6 +167,37 @@ describe("GET /api/chats/[id]/course", () => {
 		assert.ok(practice.ok);
 		const res = await call(practice.value.id);
 		assert.equal(res.status, 200);
-		assert.deepEqual(await res.json(), { courseId: course.id, skills: [{ id: a, name: "A" }] });
+		// class redesign phase 1: each skill carries the class's required depth (no evidence: the default, apply)
+		assert.deepEqual(await res.json(), { courseId: course.id, skills: [{ id: a, name: "A", depth: "apply" }] });
+
+		// a class depth the learner set reaches the card
+		courseStore.updateCourse(course.id, { skillDepths: { [a!]: { depth: "recall", source: "learner", updatedAt: "2026-11-30T00:00:00.000Z" } } });
+		const again = await call(practice.value.id);
+		assert.deepEqual(await again.json(), { courseId: course.id, skills: [{ id: a, name: "A", depth: "recall" }] });
+	});
+});
+
+// ─── recall and recognize skills: practice again later, not Learn ───────────
+
+describe("conclusionOffers (class redesign phase 1)", () => {
+	it("recall and recognize skills are offered practice later; apply, derive and an unknown depth keep Learn", () => {
+		const targets = [
+			{ id: "sk_r", name: "R", depth: "recall" },
+			{ id: "sk_g", name: "G", depth: "recognize" },
+			{ id: "sk_a", name: "A", depth: "apply" },
+			{ id: "sk_d", name: "D", depth: "derive" },
+			{ id: "sk_u", name: "U" },
+			{ id: "sk_x", name: "X", depth: "bogus" },
+		];
+		const { learn, later } = conclusionOffers(targets);
+		assert.deepEqual(later.map((t) => t.id), ["sk_r", "sk_g"]);
+		assert.deepEqual(learn.map((t) => t.id), ["sk_a", "sk_d", "sk_u", "sk_x"]);
+	});
+
+	it("the note names the skill and offers no Learn button", () => {
+		const html = renderToStaticMarkup(<PracticeLaterNote skills={[{ id: "sk_r", name: "Definition of a limit" }]} />);
+		assert.match(html, /data-testid="practice-later-sk_r"/);
+		assert.match(html, /Practice Definition of a limit again later/);
+		assert.doesNotMatch(html, /learn-skill-|Learn /);
 	});
 });
