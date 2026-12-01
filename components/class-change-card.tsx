@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
-import { dayLabel, KIND_LABELS, STANCE_LABELS, WEIGHT_LABELS, type Assessment, type ClassPosition, type Lecture, type SkillWeightValue } from "@/src/core";
+import { dayLabel, difficultyInfo, isClassMaterial, isDifficulty, KIND_LABELS, MATERIAL_LABELS, modeLabel, STANCE_LABELS, WEIGHT_LABELS, type Assessment, type ClassPosition, type Lecture, type SkillWeightValue, type TeachingNoteMode } from "@/src/core";
 import { RotateCcwIcon } from "lucide-react";
 import { useNotifyHub } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -26,14 +26,20 @@ export type ClassChangeData =
 	| { kind: "lecture"; courseId: string; action: "added" | "updated" | "removed"; before: Lecture | null; after: Lecture | null; fromFiles?: true; skillNames: string[] }
 	| { kind: "position"; courseId: string; before: ClassPosition | null; after: ClassPosition | null; label: string | null; beforeLabel: string | null }
 	| { kind: "weights"; courseId: string; before: Record<string, { w: number } | null>; after: Record<string, { w: number } | null>; names: Record<string, string> }
-	| { kind: "setting"; courseId: string; field: "title" | "language" | "pace" | "folder"; before: string | null; after: string | null }
+	| { kind: "setting"; courseId: string; field: "title" | "language" | "pace" | "folder" | "material" | "difficulty"; before: string | null; after: string | null }
 	// WP9 review 1, finding 13
 	| { kind: "self-report-retract"; courseId: string; before: Array<{ stance: "know" | "shaky" | "dont_know"; skillIds: string[] }>; skillNames: string[] }
-	| { kind: "note"; courseId: string; noteId: string; before: { title: string; date: string }; after: { title: string; date: string } };
+	| { kind: "note"; courseId: string; noteId: string; before: { title: string; date: string }; after: { title: string; date: string } }
+	// WP11: a class teaching note (Short question, a session's tutor, a session's Feedback), and focus / skip
+	| { kind: "teaching-note"; courseId: string; action: "added" | "updated" | "removed"; before: { text: string; mode?: TeachingNoteMode } | null; after: { text: string; mode?: TeachingNoteMode } | null }
+	| { kind: "focus"; courseId: string; before: Record<string, "focus" | "skip" | null>; after: Record<string, "focus" | "skip" | null>; names: Record<string, string> }
+	// WP11 review 1, finding 11: a skill-map re-draft with the learner's words (Undo cancels it or restores the earlier proposal)
+	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: { createdAt: string } | null };
 
-const FIELD_LABELS: Record<"title" | "language" | "pace" | "folder", string> = { title: "Class name", language: "Class language", pace: "Class pace", folder: "Folder" };
+const FIELD_LABELS: Record<"title" | "language" | "pace" | "folder" | "material" | "difficulty", string> = { title: "Class name", language: "Class language", pace: "Class pace", folder: "Folder", material: "Class material", difficulty: "Problem size" };
 const LANGUAGE_NAMES: Record<string, string> = { en: "English", nb: "Norwegian" };
-const settingValue = (field: string, v: string | null): string => (v === null ? (field === "folder" ? "no folder" : "default") : field === "language" ? (LANGUAGE_NAMES[v] ?? v) : v);
+const settingValue = (field: string, v: string | null): string =>
+	v === null ? (field === "folder" ? "no folder" : field === "material" ? "Mixed" : "default") : field === "language" ? (LANGUAGE_NAMES[v] ?? v) : field === "material" && isClassMaterial(v) ? MATERIAL_LABELS[v] : field === "difficulty" && isDifficulty(v) ? difficultyInfo(v).label : v;
 
 /** "You said: unsure" (the one self-report wording, SPEC §9). */
 const STANCE = (s: "know" | "shaky" | "dont_know") => `You said: ${STANCE_LABELS[s]}`;
@@ -80,6 +86,27 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 	if (change.kind === "self-report-retract") {
 		const was = [...new Set(change.before.map((r) => STANCE_LABELS[r.stance]))];
 		return { eyebrow: "Taken back", title: change.skillNames.join(", "), lines: [`You had said: ${was.join("; ")}`, "Your practice results decide it again."] };
+	}
+	if (change.kind === "teaching-note") {
+		const n = change.after ?? change.before!;
+		const verb = change.action === "added" ? "Saved to class notes" : change.action === "updated" ? "Changed · Teaching note" : "Removed · Teaching note";
+		// WP11 review 1, finding 15: a removed note's scope is in the past tense (the class no longer follows it)
+		const scope = change.action === "removed"
+			? n.mode ? `Was followed ${modeLabel(n.mode)}; no session follows it now` : "Sessions of this class no longer follow it"
+			: n.mode ? `Followed ${modeLabel(n.mode)}` : "Every session of this class follows it";
+		return { eyebrow: verb, title: n.text, lines: [scope] };
+	}
+	if (change.kind === "redraft") {
+		return {
+			eyebrow: "Skill map · Re-draft",
+			title: change.instruction,
+			lines: [change.previous ? "Replaces the proposal that was waiting; Undo puts it back" : "The new map waits for your approval under Skill map"],
+		};
+	}
+	if (change.kind === "focus") {
+		const entries = Object.entries(change.after);
+		const word = (s: "focus" | "skip" | null) => (s === "skip" ? "Skipped" : s === "focus" ? "First in Next up" : "Back to normal");
+		return { eyebrow: "What is taught", title: entries.map(([id]) => change.names[id] ?? id).join(", "), lines: [...new Set(entries.map(([, s]) => word(s)))] };
 	}
 	if (change.kind === "note") {
 		const moved = change.before.date !== change.after.date ? [`Was ${day(change.before.date)}`] : [];
@@ -131,6 +158,12 @@ export function ClassChangeView({ change, status, busy = false, error, onUndo }:
 }
 
 export function ClassChangeCard({ chatId, toolCallId, change }: { chatId: string; toolCallId: string; change: ClassChangeData }) {
+	const { status, busy, error, undo } = useClassChange(chatId, toolCallId);
+	return <ClassChangeView change={change} status={status} busy={busy} error={error} onUndo={() => void undo()} />;
+}
+
+/** A change card's status and Undo, by its key (a tool call id, or a Feedback marker's id: WP11). */
+export function useClassChange(chatId: string, toolCallId: string) {
 	const [status, setStatus] = useState<"applied" | "changed" | "undone" | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -165,5 +198,5 @@ export function ClassChangeCard({ chatId, toolCallId, change }: { chatId: string
 			setBusy(false);
 		}
 	};
-	return <ClassChangeView change={change} status={status} busy={busy} error={error} onUndo={() => void undo()} />;
+	return { status, busy, error, undo };
 }

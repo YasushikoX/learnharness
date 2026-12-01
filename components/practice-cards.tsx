@@ -68,6 +68,8 @@ export interface PracticeThinkingData {
 	/** The confidence button pressed with it (a CONFIDENCE_STOPS value), or "I don't know" (owner, 2026-10-28). */
 	confidence?: number;
 	dontKnow?: boolean;
+	/** WP11: "I don't know" beside Hint (show me, ask it again later). */
+	surrender?: boolean;
 	images?: readonly Readonly<import("@earendil-works/pi-ai").ImageContent>[];
 }
 
@@ -486,7 +488,15 @@ export function ThinkingCard({ data, chatId, reading }: { data: PracticeThinking
 	// 50%-italic quote block on expand. Legacy records' commit flag is
 	// deliberately unread (one lane now). A TRANSCRIPT row (owner round,
 	// 2026-10-07): full-width band + rail, arriving expanded.
-	const label = data.dontKnow ? "Your thinking · I don't know" : data.confidence !== undefined ? `Your thinking · ${data.confidence}%` : "Your thinking";
+	const label = data.surrender ? "Your thinking · I don't know: show me" : data.dontKnow ? "Your thinking · I don't know" : data.confidence !== undefined ? `Your thinking · ${data.confidence}%` : "Your thinking";
+	// WP11: "I don't know" with nothing typed is one quiet line
+	if (data.surrender && !data.text.trim() && !data.images?.length && !data.sketch) {
+		return (
+			<div data-testid="thinking-surrender" className="my-3 flex items-center justify-end gap-1.5 lh-eyebrow text-muted-foreground">
+				I don&apos;t know · show me
+			</div>
+		);
+	}
 	const block = data.text.trim() || data.images?.length ? <ThinkingBlock testId="thinking-card" label={label} text={data.text} images={data.images} defaultOpen /> : null;
 	if (!data.sketch || !chatId) return block;
 	// A sketch submission (Android plan M1): the page under the words —

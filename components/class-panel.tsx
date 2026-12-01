@@ -11,6 +11,8 @@ import { LanguageControl } from "@/components/language-control";
 import { LectureNotesRow } from "@/components/lecture-notes-row";
 import { UpcomingList } from "@/components/upcoming-list";
 import { LectureList } from "@/components/lecture-list";
+import { CourseDifficulty, CourseMaterial, TeachingNotes } from "@/components/teaching-notes";
+import type { ClassMaterial, CourseMode, Difficulty, TeachingNoteEntry } from "@/src/core";
 import type { CourseStandingView, UpcomingView } from "@/src/core";
 import type { MaterialsApi } from "@/components/use-materials";
 import { DeleteCourseDialog } from "@/components/course-row-actions";
@@ -65,6 +67,7 @@ export function ClassPanel({
 	courseId,
 	courseTitle,
 	pace,
+	teaching,
 	files,
 	dropping = false,
 	setup = false,
@@ -86,6 +89,8 @@ export function ClassPanel({
 	courseId: string;
 	courseTitle: string;
 	pace: Pace | undefined;
+	/** WP11: the class's teaching notes, material kind and practice difficulty, and its sessions (for a note's source). */
+	teaching?: { notes?: readonly TeachingNoteEntry[]; material?: ClassMaterial; difficulty?: Difficulty; sessions?: ReadonlyArray<{ id: string; mode: CourseMode }> };
 	files: MaterialsApi;
 	/** A file drag is over the page: the Files section shows it is the target. */
 	dropping?: boolean;
@@ -163,7 +168,13 @@ export function ClassPanel({
 					</CourseSettingRow>
 				)}
 				<CoursePace courseId={courseId} pace={pace} onSaved={() => onChanged?.()} />
+				{/* WP11: how the class is taught */}
+				<CourseMaterial courseId={courseId} material={teaching?.material} onSaved={() => onChanged?.()} />
+				{hasSkills && <CourseDifficulty courseId={courseId} difficulty={teaching?.difficulty} onSaved={() => onChanged?.()} />}
 			</section>
+
+			{/* WP11: how the learner wants this class taught (they override "How I learn best" for it) */}
+			<TeachingNotes courseId={courseId} notes={teaching?.notes} sessions={teaching?.sessions} busy={busy} onChanged={() => onChanged?.()} />
 
 			<div className="px-4 py-4">
 				<LectureNotesRow courseId={courseId} compact />

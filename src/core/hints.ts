@@ -35,14 +35,27 @@ export function hintEligible(tool: string, input: unknown, phase: string): boole
 export const HINT_INK_LINE =
 	"An image of the learner's CURRENT handwriting on this problem is attached. Read it first and fit the hint to where they are: what they have already done, and where they stopped or went wrong. Do not transcribe it, grade it, or say whether it is right.";
 
+/** WP11: the hint first diagnoses WHAT is missing (practice doctrine §VI). Naming or pointing at a fact the learner cannot
+ *  recall ("use the X theorem", "something from this cluster") does not help at all. */
+export const RECALL_DIAGNOSIS =
+	"First diagnose what is missing. A REASONING STALL: they know the pieces but cannot see the move. A RECALL GAP: the missing piece is a fact (a name, term, definition, date, formula, vocabulary word, a member of a list) that they cannot bring to mind or never met. For a recall gap, naming the fact or pointing at it (\"use the X theorem\", \"something from this cluster applies\") is useless: it only helps someone who already remembers it.";
+
+/** WP11 review 1, finding 6: the lesson hint's recall-gap rule. The hint levels are for a reasoning stall only; a recall
+ *  gap gets at most one cue, then the fact itself. */
+export const RECALL_GAP_RULE =
+	"For a RECALL GAP the levels do not apply. Give ONE retrieval cue (the first letter or syllable, a mnemonic, where or when they met it, a contrast with a neighbouring fact; never a cue that names or points at the fact) only when they have plausibly met the fact and no earlier hint on this question was a cue. Otherwise REVEAL it: state the fact plainly with a one-line memory hook, when a cue already failed, when they said they don't know or don't remember, or when they never met it. A revealed fact may be the answer itself (a date, a word); then it was not recalled.";
+
 /** The instruction appended to the history as the hint call's one user message. `n` = which hint this is (1-based). */
 export function hintPrompt(input: { n: number; earlier: readonly string[]; thinking?: string; ink?: boolean }): string {
 	const lines = [
-		`[HINT REQUEST — NOT AN ANSWER] The learner has not answered your pending question. They ask for hint ${input.n} of ${HINT_MAX}. Give exactly one hint at this level:`,
+		`[HINT REQUEST — NOT AN ANSWER] The learner has not answered your pending question. They ask for hint ${input.n} of ${HINT_MAX}. Give exactly one hint.`,
+		RECALL_DIAGNOSIS,
+		"For a REASONING STALL, give it at this level:",
 		"1: where to look (the part of the problem or of their own work to look at again). Name no rule.",
 		"2: the idea, rule or definition that applies, named, and why it applies here.",
 		"3: the move outlined in words: what to do, in order, without doing it.",
-		"Never a worked step, a number or expression from the answer, or which option is right or wrong. Do not repeat an earlier hint. " + HINT_NOTATION_RULE,
+		RECALL_GAP_RULE,
+		"For a reasoning hint or a retrieval cue: never a worked step, a number or expression from the answer, or which option is right or wrong. A reveal for a recall gap is the one exception: it states the fact, even when the fact is the answer. Do not repeat an earlier hint. " + HINT_NOTATION_RULE,
 		"At most 40 words, one idea.",
 		"Reply with the hint only, as plain text (no tool calls, no preamble).",
 	];
@@ -73,8 +86,10 @@ export function hintsOf(raw: unknown): string[] {
 
 // ─── practice hints: sized, recorded in the chat, capped in the grade (owner, 2026-11-17) ──────────────────────────
 
-/** How much a practice hint carried the learner: a slip (a sign, a copying error), a nudge in the right direction, a carry forward. */
-export const HINT_SIZES = ["slip", "nudge", "carry"] as const;
+/** How much a practice hint carried the learner: a slip (a sign, a copying error), a nudge in the right direction, a carry forward.
+ *  WP11, for a RECALL GAP (the missing piece is a fact: a name, term, definition, date, formula, word): a `cue` (one retrieval
+ *  cue: a first letter, a mnemonic, where they met it) or a `reveal` (the fact told plainly with a memory hook: not recalled). */
+export const HINT_SIZES = ["slip", "nudge", "carry", "cue", "reveal"] as const;
 export type HintSize = (typeof HINT_SIZES)[number];
 /** What the grader names for one skill once it has weighed every hint (button and chat): the strongest effect on that skill. */
 export type HintWeight = "none" | HintSize;
@@ -85,8 +100,9 @@ export const HINT_SIZE_FALLBACK: HintSize = "nudge";
 const GRADE_ORDER = ["again", "hard", "good", "easy"] as const;
 type CappedGrade = (typeof GRADE_ORDER)[number];
 
-/** The highest grade a skill can earn at each hint weight (owner: nudge → at most Good, carry → at most Hard; a slip costs nothing). */
-export const HINT_GRADE_CAP: Record<HintWeight, CappedGrade | null> = { none: null, slip: null, nudge: "good", carry: "hard" };
+/** The highest grade a skill can earn at each hint weight (owner: nudge → at most Good, carry → at most Hard; a slip costs nothing).
+ *  WP11: a cued recall is at most Hard (the fact did not come freely); a revealed fact is Again (it was not recalled). */
+export const HINT_GRADE_CAP: Record<HintWeight, CappedGrade | null> = { none: null, slip: null, nudge: "good", carry: "hard", cue: "hard", reveal: "again" };
 
 /** The grade after the hint cap: never above the cap, never raised. An unknown weight leaves the grade alone. */
 export function capGradeByHint<G extends CappedGrade>(grade: G, weight: HintWeight | undefined): CappedGrade {
@@ -122,14 +138,19 @@ export function practiceHintEligible(problemInput: unknown): boolean {
 /** The instruction for a practice hint: the tutor picks the smallest hint that unblocks the learner, and labels its size. */
 export function practiceHintPrompt(input: { n: number; earlier: readonly { size: HintSize; text: string }[]; thinking?: string; ink?: boolean }): string {
 	const lines = [
-		`[HINT REQUEST — NOT AN ANSWER] The learner has not answered the open practice problem. They ask for a hint (${input.n} of ${HINT_MAX}). Give the SMALLEST hint that unblocks them, judged from where they are stuck (their typed work and handwriting, if any). Label its size:`,
+		`[HINT REQUEST — NOT AN ANSWER] The learner has not answered the open practice problem. They ask for a hint (${input.n} of ${HINT_MAX}). Give the SMALLEST hint that unblocks them, judged from where they are stuck (their typed work and handwriting, if any).`,
+		RECALL_DIAGNOSIS,
+		"For a REASONING STALL, label its size:",
 		"slip: they made a small mechanical slip (a dropped sign, an arithmetic or copying error, a misread symbol): point at where to look. Name no rule.",
 		"nudge: they need a push in the right direction: the idea, rule or part of the problem to rethink, without the step itself.",
 		"carry: they are stuck so hard that only the next move will carry them forward: outline it in words, without doing it.",
 		"Start low. Go up a size only when the learner is plainly still stuck after the earlier hints.",
-		"Never the committed solution, the final answer, a number or expression from it, or whether their work is right. Do not repeat an earlier hint. " + HINT_NOTATION_RULE,
+		"For a RECALL GAP, label its size:",
+		"cue: ONE retrieval cue that carries a little content (the first letter or syllable, a mnemonic, where or when they met it, a contrast with a neighbouring fact), only when they have plausibly met the fact (it is in the class material or an earlier lesson) and no earlier hint on this problem was a cue. Never a cue that names or points at the fact itself.",
+		"reveal: a cue already failed (an earlier hint on this problem was a cue), they said they don't know or don't remember, or they never met the fact: state the fact plainly with a one-line memory hook. It was not recalled: the tutor concludes it as such and asks it again later in the session.",
+		"For a slip, nudge, carry or cue: never the committed solution, the final answer, a number or expression from it, or whether their work is right. A reveal is the one exception: it states the fact, even when the fact is the final answer (a date, a word). Do not repeat an earlier hint. " + HINT_NOTATION_RULE,
 		"At most 40 words, one idea.",
-		"Reply in exactly this form, plain text, no tool calls: a first line `SIZE: slip`, `SIZE: nudge` or `SIZE: carry`, then the hint on the following lines.",
+		"Reply in exactly this form, plain text, no tool calls: a first line `SIZE: slip`, `SIZE: nudge`, `SIZE: carry`, `SIZE: cue` or `SIZE: reveal`, then the hint on the following lines.",
 	];
 	if (input.ink) lines.push("", HINT_INK_LINE);
 	if (input.ink && input.earlier.length > 0) lines.push("", HINT_PAGE_CHANGED_LINE);
@@ -158,7 +179,11 @@ export function practiceHintMarkerText(input: { n: number; size: HintSize; text:
 	const effect =
 		input.size === "slip"
 			? "A slip-sized hint does not make this a hinted solve: conclude as solved if nothing else was hinted."
-			: "This is a real hint: conclude a solve as solvedWithHints. The grader weighs it with every other hint on each skill.";
+			: input.size === "reveal"
+				? "The fact was revealed (a recall gap): it was NOT recalled. Conclude as taught with missClass cue and retest true (never as a solve), and re-ask it later in this session, after one or two other items, in a fresh wording, and once more near the end."
+				: input.size === "cue"
+					? "This is a retrieval cue on a fact (a recall gap): a recall after it is a hinted solve (solvedWithHints). If it does not come back, reveal the fact plainly with a memory hook and conclude as taught, then re-ask it later in the session."
+					: "This is a real hint: conclude a solve as solvedWithHints. The grader weighs it with every other hint on each skill.";
 	return `[The learner pressed Hint (${input.n} of ${HINT_MAX} on this problem); a hint of size ${input.size} was given: «${input.text}». ${effect} Do not repeat it; build on it.]`;
 }
 
@@ -179,8 +204,31 @@ export function practiceHintsOf(messages: readonly unknown[], problemCallId: str
  *  A nudge or carry makes a solve a hinted solve; slips alone, with no hint from the tutor (`rung` null), do not. */
 export function hintOutcomeProblems(outcome: string, rung: string | null, hints: readonly { size: HintSize }[]): string[] {
 	if (hints.length === 0) return [];
+	// WP11: a revealed fact was not recalled: never a solve of any kind (givenConcludeProblems states the whole rule)
+	if (hints.some((h) => h.size === "reveal")) {
+		return outcome === "solved" || outcome === "solvedWithHints"
+			? ["a Hint revealed the fact this problem needed (a recall gap): it was not recalled, so conclude as taught with missClass cue and retest true, and re-ask it later in this session in a fresh wording"]
+			: [];
+	}
 	const real = hints.some((h) => h.size !== "slip");
 	if (outcome === "solved" && real) return ["the learner took a nudge- or carry-sized hint with the Hint button on this problem: conclude a solve as solvedWithHints, not solved"];
 	if (outcome === "solvedWithHints" && !real && rung === null) return ["the learner took only slip-sized hints (a missed sign, a copying error) and you gave no hint yourself: that is not a hinted solve, conclude it as solved"];
 	return [];
+}
+
+/**
+ * WP11 review 1, finding 5: after the learner was GIVEN what the problem needed (a Hint revealed the fact, or they pressed
+ * "I don't know" beside Hint), the conclusion must record it honestly and keep it for the re-ask: the outcome is `taught`
+ * or `surrendered` (never a solve, a move-on or a dismissal), `retest` is true, and the miss is classified: a revealed
+ * fact as `cue` (a recall miss), a surrender with the class that fits (any but none). Empty = fine. Pure.
+ */
+export function givenConcludeProblems(input: { outcome: string; missClass: string | null; retest: boolean }, given: { revealed: boolean; surrendered: boolean }): string[] {
+	if (!given.revealed && !given.surrendered) return [];
+	const what = given.revealed ? "a Hint revealed the fact this problem needed (a recall gap): it was not recalled" : "the learner pressed I don't know on this problem and you taught it";
+	const problems: string[] = [];
+	if (input.outcome !== "taught" && input.outcome !== "surrendered") problems.push(`${what}, so conclude it as taught or surrendered, not as ${input.outcome}`);
+	if (!input.retest) problems.push(`${what}: set retest true, and re-ask it later in this session in a fresh wording`);
+	if (given.revealed && input.missClass !== "cue") problems.push(`${what}: classify the miss as cue (a recall miss), not ${input.missClass ?? "null"}`);
+	else if (!given.revealed && input.missClass === null) problems.push(`${what}: classify the miss (cue for a fact the learner could not recall; the class that fits a step), not null`);
+	return problems;
 }

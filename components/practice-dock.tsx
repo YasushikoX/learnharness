@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ViewReaderRef } from "./session-view-readers";
-import { CameraIcon, ChevronRightIcon, LightbulbIcon, PenLineIcon, XIcon } from "lucide-react";
+import { CameraIcon, ChevronRightIcon, LightbulbIcon, CircleHelpIcon, PenLineIcon, XIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { RichLine } from "@/components/rich-text";
 import { ClarifyWording } from "@/components/clarify-wording";
@@ -46,7 +46,8 @@ import { CONFIDENCE_STOPS, repairMathForDisplay, SketchPayloadError, type Sketch
 
 /** What the confidence buttons add to a submission: how sure the learner is (a CONFIDENCE_STOPS value), or that they pressed
  *  "I don't know" and claim no answer (owner, 2026-10-28). */
-export type ThinkingMark = { confidence?: number; dontKnow?: true };
+/** `surrender` (WP11): "I don't know" beside Hint: the tutor reveals and teaches the missing fact or step at once. */
+export type ThinkingMark = { confidence?: number; dontKnow?: true; surrender?: true };
 
 export interface PracticeDockProps {
 	viewReader?: ViewReaderRef<string>;
@@ -79,6 +80,9 @@ export interface PracticeDockProps {
 		ready: boolean;
 		prepare: PrepareThinkingSubmission;
 	};
+	/** WP11 review 1, finding 12: "I don't know" for a problem with its own editor (a plugin problem): the host sends the
+	 *  occurrence-checked surrender with the typed thinking; resolves false when the server refused (the draft stays). */
+	onSurrender?: (thinking: string) => Promise<boolean>;
 	/** Images are waiting to go with the thinking (so an empty text may still be sent). */
 	hasPendingInput?: boolean;
 	preparing?: boolean;
@@ -109,6 +113,7 @@ export function PracticeDock({
 	onSubmit,
 	onPrepareSubmission,
 	customInput,
+	onSurrender,
 	hasPendingInput = false,
 	preparing = false,
 	chatId,
@@ -126,6 +131,7 @@ export function PracticeDock({
 	const [sketching, setSketching] = useState(false);
 	// Submit has been pressed: the confidence buttons stand in for it until one is pressed (owner, 2026-10-28)
 	const [asking, setAsking] = useState(false);
+	const [surrendering, setSurrendering] = useState(false);
 	// The kept page (M3): the problem's earlier sketch plus unsent ink. A
 	// text submit attaches them (the chip) unless the learner removed it.
 	const { kept, status: keptStatus } = useKeptPage(chatId ?? "", problemCallId, keptSketch);
@@ -248,6 +254,25 @@ export function PracticeDock({
 			void sendPage(problemCallId, payload, unsent, async (accepted) => (await onSubmit(text, payload, undefined, mark, accepted)) ?? true);
 		} else if (attach && keptSketch) onSubmit(text, undefined, keptSketch.id, mark);
 		else onSubmit(text, undefined, undefined, mark);
+	};
+
+	/** WP11: "I don't know" beside Hint: whatever they typed rides along; no answer is claimed. */
+	// WP11 review 1, finding 13: the typed work is cleared only once the server accepted it (a refused surrender, for
+	// example another turn won admission, keeps it); a plugin problem's goes through the host's `onSurrender` (finding 12)
+	const surrender = async () => {
+		if (compactionRunning || preparing || surrendering) return;
+		const text = thinkingRef.current.trim();
+		setAsking(false);
+		setSurrendering(true);
+		try {
+			const accepted = onSurrender ? await onSurrender(text) : await onSubmit(text, undefined, undefined, { surrender: true });
+			if (accepted !== false && thinkingRef.current.trim() === text) {
+				thinkingRef.current = "";
+				setThinking("");
+			}
+		} finally {
+			setSurrendering(false);
+		}
 	};
 
 	/* The sketch submit: the thinking's dictated tail lands first (the
@@ -439,7 +464,7 @@ export function PracticeDock({
 							<p role="alert" data-testid="practice-sketch-error" className="px-4 pb-1 text-xs text-destructive">{sketchError}</p>
 						)}
 						<DockActions
-							tools={(hintCtl.offered || (!customInput && sketchAvailable)) && <>
+							tools={(hintCtl.offered || !customInput || !!onSurrender) && <>
 								{!customInput && sketchAvailable && camera.available && (
 									<Button
 										type="button"
@@ -469,6 +494,23 @@ export function PracticeDock({
 									>
 										<PenLineIcon />
 										<DockToolLabel>Open in sketch</DockToolLabel>
+									</Button>
+								)}
+								{/* WP11: "I don't know" beside Hint: reveal and teach it at once, conclude honestly, ask it again later */}
+								{(!customInput || onSurrender) && (
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										data-testid="practice-surrender"
+										aria-label="I don't know: show me"
+										title="I don't know or don't remember: show me, and ask it again later"
+										disabled={compactionRunning || preparing || surrendering}
+										onClick={() => void surrender()}
+										className="lh-press"
+									>
+										<CircleHelpIcon />
+										<DockToolLabel>I don't know</DockToolLabel>
 									</Button>
 								)}
 								{hintCtl.offered && (

@@ -162,6 +162,8 @@ export {
 } from "./assessments.ts";
 // Short question's change cards and Undo (WP8, generalized in WP9).
 export { classChangeStatuses, undoClassChange, type ChangeStatus } from "./class-changes.ts";
+// WP11: class teaching notes, the material kind, the class's difficulty, focus / skip
+export { addTeachingNote, parseNoteMode, removeTeachingNote, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
 // The lecture timeline and the class position (WP9 — docs/courses.md "Lectures and where you stand").
 export { classLectures, createLecture, deleteLecture, lectureLinking, setClassPosition, startLectureLinking, updateLecture, type LectureInput } from "./lectures.ts";
 // Vocabulary coverage (WP5 — docs/courses.md "Vocabulary coverage").

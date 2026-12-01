@@ -10,9 +10,13 @@
  *            date ("2026-12-12"; null clears it), and/or skills' exam weights
  *            ({ skillId: 0-3 | null }; a hand edit survives a re-weigh), and/or its
  *            sidebar folder (a name, 1 to 60 characters; null or blank takes it out)
+ *            WP11: `material` (reasoning | memorization | mixed; null clears it: mixed) and `difficulty` (the class's
+ *            practice problem size; null clears it: the global default)
+ *            WP11 review 1, finding 4: `skillFocus` ({ skillId: "focus" | "skip" | null }; null = back to normal): the
+ *            class page's Un-skip
  *   DELETE → the record and its material; its skills stay in the graph
  */
-import { isLessonLanguage, type Pace } from "@/src/core";
+import { isClassMaterial, isDifficulty, isLessonLanguage, type ClassMaterial, type Difficulty, type Pace } from "@/src/core";
 import {
 	courseDrafting,
 	courseView,
@@ -32,6 +36,9 @@ import {
 	setCourseNote,
 	setCoursePace,
 	setCourseSkillWeights,
+	setCourseDifficulty,
+	setCourseMaterial,
+	setSkillFocus,
 	startServerTiming,
 } from "@/src/server";
 
@@ -49,15 +56,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const body = (await req.json().catch(() => null)) as { title?: unknown; note?: unknown; language?: unknown; pace?: unknown; examDate?: unknown; weights?: unknown; folder?: unknown } | null;
+	const body = (await req.json().catch(() => null)) as { title?: unknown; note?: unknown; language?: unknown; pace?: unknown; examDate?: unknown; weights?: unknown; folder?: unknown; material?: unknown; difficulty?: unknown; skillFocus?: unknown } | null;
 	const hasNote = body?.note !== undefined;
 	const hasLanguage = body?.language !== undefined;
 	const hasPace = body?.pace !== undefined;
 	const hasExamDate = body?.examDate !== undefined;
 	const hasWeights = body?.weights !== undefined;
 	const hasFolder = body?.folder !== undefined;
+	const hasMaterial = body?.material !== undefined;
+	const hasDifficulty = body?.difficulty !== undefined;
+	const hasFocus = body?.skillFocus !== undefined;
 	// A body with none of the other fields keeps the original rejection (a rename needs a title).
-	if (body?.title !== undefined || (!hasNote && !hasLanguage && !hasPace && !hasExamDate && !hasWeights && !hasFolder)) {
+	if (body?.title !== undefined || (!hasNote && !hasLanguage && !hasPace && !hasExamDate && !hasWeights && !hasFolder && !hasMaterial && !hasDifficulty && !hasFocus)) {
 		// the same check Short question's class_update makes (WP9 review 1, finding 14)
 		const parsed = parseTitleField(body?.title);
 		if (!parsed.ok) {
@@ -92,6 +102,24 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 		if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
 		folder = parsed.folder;
 	}
+	// WP11: how the class is taught
+	let material: ClassMaterial | undefined;
+	if (hasMaterial && body?.material !== null) {
+		if (!isClassMaterial(body?.material)) return Response.json({ error: "material must be reasoning, memorization or mixed, or null" }, { status: 400 });
+		material = body.material;
+	}
+	let difficulty: Difficulty | undefined;
+	if (hasDifficulty && body?.difficulty !== null) {
+		if (!isDifficulty(body?.difficulty)) return Response.json({ error: "difficulty must be short, medium, long or exam, or null" }, { status: 400 });
+		difficulty = body.difficulty;
+	}
+	let focus: Record<string, "focus" | "skip" | null> | undefined;
+	if (hasFocus) {
+		const raw = body?.skillFocus;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.values(raw).some((v) => v !== null && v !== "focus" && v !== "skip"))
+			return Response.json({ error: "skillFocus must map skill ids to focus, skip or null" }, { status: 400 });
+		focus = raw as Record<string, "focus" | "skip" | null>;
+	}
 	let weights: Record<string, number | null> | undefined;
 	if (hasWeights) {
 		const parsed = parseWeightsField(body?.weights);
@@ -105,6 +133,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 	if (hasPace && (typeof body?.title !== "string" || course)) course = setCoursePace(id, pace);
 	if (hasExamDate && (typeof body?.title !== "string" || course)) course = setCourseExamDate(id, examDate);
 	if (hasFolder && (typeof body?.title !== "string" || course)) course = setCourseFolder(id, folder);
+	if (hasMaterial && (typeof body?.title !== "string" || course)) course = setCourseMaterial(id, material);
+	if (hasDifficulty && (typeof body?.title !== "string" || course)) course = setCourseDifficulty(id, difficulty);
+	if (focus && (typeof body?.title !== "string" || course)) {
+		const set = setSkillFocus(id, focus);
+		if (!set.ok) return Response.json({ error: set.error }, { status: set.status });
+		course = set.value.course;
+	}
 	if (weights) {
 		const set = setCourseSkillWeights(id, weights);
 		if (!set.ok) return Response.json({ error: set.error }, { status: set.status });
@@ -118,6 +153,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 				...(course.pace ? { pace: course.pace } : {}),
 				...(course.examDate ? { examDate: course.examDate } : {}),
 				...(course.folder ? { folder: course.folder } : {}),
+				...(course.material ? { material: course.material } : {}),
+				...(course.difficulty ? { difficulty: course.difficulty } : {}),
 			})
 		: Response.json({ error: "Unknown course" }, { status: 404 });
 }

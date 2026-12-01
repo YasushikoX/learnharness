@@ -111,6 +111,8 @@ import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereY
 import { abortLectureLinking, classLectures, lectureLinking, maybeLinkLectures } from "./lectures.ts";
 import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { classNotesBirth } from "./class-notes.ts";
+import { focusedFirst, focusedReviewBatch, focusedSkills, sanitizeSkillFocus, skippedSkills, withoutSkipped } from "../core/skill-focus.ts";
 
 /**
  * Courses — the service seam (fork addition, 2026-10-24; spec:
@@ -435,7 +437,8 @@ function partitionOf(course: CourseRecord, ctx: ReadContext): SkillPartition {
 	const inCourse = inCourseEvidence(ctx.byCourse.get(course.id) ?? [], (id) => ctx.skills.get(id)?.requires ?? []);
 	// WP8: a skill the learner reported on in THIS class is this class's (never "from another course")
 	for (const r of liveSelfReports(course.selfReports)) for (const id of r.skillIds) if (ctx.selfReports.get(id)?.id === r.id) inCourse.add(id);
-	return partitionSkills(course.skills, ctx.skills, ctx.skillStates, ctx.now, inCourse, examTargetOf(course, ctx));
+	// WP11: a skipped skill leaves every list a session, Next up, Today or a review picks from (core/skill-focus.ts)
+	return withoutSkipped(partitionSkills(course.skills, ctx.skills, ctx.skillStates, ctx.now, inCourse, examTargetOf(course, ctx)), skippedSkills(course.skillFocus));
 }
 
 /** WP8: each skill's review is timed for the nearest upcoming assessment that covers it (core/assessments.ts targetDateFor;
@@ -547,7 +550,12 @@ function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): 
 	const startInput = { skills: p.order.map((id) => ({ id, learned: p.states.get(id)?.learned ?? false, requires: ctx.skills.get(id)?.requires ?? [] })), startable: new Set(p.nextUp) };
 	const gaps = standingGaps(standing, startInput);
 	const focus = standing?.next?.needs ? gaps.needs : focusSkills(assessments, ctx.now, ctx.timeZone);
-	const { nextUp, notExamined } = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered });
+	const ordered = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered });
+	// WP11: the skills the learner asked to focus on go first
+	const focused = focusedSkills(course.skillFocus);
+	// (a focused skill the exams never use comes back from "not examined": the learner asked for it)
+	const nextUp = focusedFirst([...ordered.nextUp, ...ordered.notExamined.filter((id) => focused.has(id))], focused);
+	const notExamined = ordered.notExamined.filter((id) => !focused.has(id));
 	if (standing) standing.start = startInOrder(standing, nextUp, startInput);
 	// the skills left: the next assessment's own when it maps some, else every examined one
 	const skillsLeft = focus.size > 0
@@ -669,6 +677,8 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 			// WP8: what the learner said about it, while no real evidence has overridden it
 			...((r) => (r ? { selfReport: { id: r.id, stance: r.stance, at: new Date(r.at).toISOString(), ...(r.chatId ? { chatId: r.chatId } : {}), ...(r.courseId ? { courseId: r.courseId } : {}) } } : {}))(ctx.selfReports.get(id)),
 			weight: weightOf(weights, id),
+			// WP11: the learner asked to focus on it, or to skip it
+			...((f) => (f ? { focus: f.state } : {}))(sanitizeSkillFocus(course.skillFocus)[id]),
 			...(weights?.[id] ? { weightBy: weights[id]!.by } : {}),
 			...(weights?.[id]?.reason ? { weightReason: weights[id]!.reason } : {}),
 			priority: exam.priority.get(id) ?? weightOf(weights, id),
@@ -860,6 +870,39 @@ function draftRuns(): Map<string, AbortController> {
 	return g[RUNS_KEY];
 }
 
+/** WP11 review 1, finding 11: which Short question re-draft request a running draft belongs to (course id → request id). */
+const DRAFT_REQUESTS_KEY = Symbol.for("lh.course-draft-requests");
+function draftRequests(): Map<string, string> {
+	const g = globalThis as Record<symbol, Map<string, string> | undefined>;
+	g[DRAFT_REQUESTS_KEY] ??= new Map();
+	return g[DRAFT_REQUESTS_KEY];
+}
+
+/** Where a Short question re-draft request stands: still drafting, its proposal waiting, or neither (approved, replaced,
+ *  failed, cancelled). */
+export function draftRequestState(courseId: string, requestId: string): "running" | "waiting" | "gone" {
+	if (draftRuns().has(courseId) && draftRequests().get(courseId) === requestId) return "running";
+	return stores.courseStore.getCourse(courseId)?.draft?.requestId === requestId ? "waiting" : "gone";
+}
+
+/** Undo a Short question re-draft (finding 11): a running one is cancelled; a waiting proposal it made is replaced by the
+ *  proposal that waited before it (`previous`; none: no proposal). Refused once neither holds. */
+export function undoDraftRequest(courseId: string, requestId: string, previous: CourseDraft | null): Result<CourseRecord> {
+	const course = stores.courseStore.getCourse(courseId);
+	if (!course) return { ok: false, status: 404, error: "The class was deleted" };
+	const state = draftRequestState(courseId, requestId);
+	if (state === "gone") return { ok: false, status: 409, error: "The re-draft already finished and its proposal was approved or replaced" };
+	if (state === "running") {
+		draftRuns().get(courseId)?.abort();
+		draftRuns().delete(courseId);
+		draftRequests().delete(courseId);
+		const out = stores.courseStore.updateCourse(courseId, { status: course.skills.length > 0 ? "active" : course.draft ? "draft" : "new", error: undefined });
+		return out ? { ok: true, value: out } : { ok: false, status: 404, error: "The class was deleted" };
+	}
+	const out = stores.courseStore.updateCourse(courseId, { draft: previous ?? undefined, status: course.skills.length > 0 ? "active" : previous ? "draft" : "new", error: undefined });
+	return out ? { ok: true, value: out } : { ok: false, status: 404, error: "The class was deleted" };
+}
+
 /** How many courses are being drafted right now (the idle check reads this). */
 export function courseDraftCount(): number {
 	return draftRuns().size;
@@ -960,21 +1003,33 @@ function healOrphanDraft(course: CourseRecord): CourseRecord {
 
 /** Start drafting (or re-drafting with the owner's feedback). Returns at
  *  once; the run parks its draft on the record and announces it. */
-export function startCourseDraft(courseId: string, feedback?: string): Result<CourseRecord> {
+/** `opts.request` (WP11): the learner's words from Short question ("I want to learn Fourier series too"). With a draft
+ *  waiting it is a change request on that draft; without one, the planner re-plans the approved map with it. The result is
+ *  the usual proposal under "Skill map", waiting for approval. */
+export function startCourseDraft(courseId: string, feedback?: string, opts: { request?: string; requestId?: string } = {}): Result<CourseRecord> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	if (draftRuns().has(courseId)) return { ok: false, status: 409, error: "The skill map is already being drafted" };
 	if (listMaterials(courseId).length === 0) return { ok: false, status: 400, error: "Add the curriculum first (PDFs, notes or links)" };
-	const changeRequest = feedback?.trim();
+	const request = opts.request?.trim().slice(0, 1000) || undefined;
+	const changeRequest = feedback?.trim() || (request && course.draft ? request : undefined);
 	if (changeRequest && !course.draft) return { ok: false, status: 400, error: "There is no draft to change — draft the skill map first" };
 	const controller = new AbortController();
 	draftRuns().set(courseId, controller);
+	if (opts.requestId) draftRequests().set(courseId, opts.requestId);
+	else draftRequests().delete(courseId);
 	const updated = stores.courseStore.updateCourse(courseId, { status: "drafting", error: undefined })!;
-	void runDraft(courseId, changeRequest || undefined, controller).finally(() => draftRuns().delete(courseId));
+	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request, opts.requestId).finally(() => {
+		// a cancelled run's slot may already hold a newer run
+		if (draftRuns().get(courseId) === controller) {
+			draftRuns().delete(courseId);
+			draftRequests().delete(courseId);
+		}
+	});
 	return { ok: true, value: updated };
 }
 
-async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController): Promise<void> {
+async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string, requestId?: string): Promise<void> {
 	const startedAt = Date.now();
 	const steps: ReturnType<typeof callUsage>[] = [];
 	let model = "unknown";
@@ -1016,6 +1071,8 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 				materials: materials.map((m) => ({ id: m.id, name: m.name })),
 				materialsSection,
 				...(feedback && course.draft ? { previous: { draft: course.draft, feedback } } : {}),
+				// WP11: the learner's request from Short question, on a class with no draft waiting
+				...(request ? { request } : {}),
 				...(approved.length > 0 ? { approved } : {}),
 				language: courseLanguage(course),
 				// the class glossary (WP5): the planner maps its core terms when it has any
@@ -1050,10 +1107,13 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 		const draft: CourseDraft = {
 			createdAt: new Date().toISOString(),
 			summary: result.summary,
-			...(feedback ? { feedback } : {}),
+			...(feedback || request ? { feedback: feedback ?? request } : {}),
+			...(requestId ? { requestId } : {}),
 			skills: result.skills,
 			...(coverage ? { coverage } : {}),
 		};
+		// WP11 review 1, finding 11: a run cancelled by its card's Undo never lands its proposal
+		if (controller.signal.aborted) return;
 		const fresh = stores.courseStore.getCourse(courseId);
 		settle({ status: (fresh?.skills.length ?? 0) > 0 ? "active" : "draft", draft, error: undefined });
 	} catch (err) {
@@ -1275,15 +1335,24 @@ export function createCourseSession(
 	const p = partitionOf(course, ctx);
 	if (skillId !== undefined && !p.order.includes(skillId)) return { ok: false, status: 400, error: "That skill is not in this class" };
 	if (retest && mode !== "placement") return { ok: false, status: 400, error: "retest is only for the placement test" };
+	// WP11 review 1, finding 4: a skipped skill starts no lesson, practice or check until it is un-skipped (a cached page or
+	// a chosen set cannot get round the skip)
+	const skipped = skippedSkills(course.skillFocus);
+	const skippedNames = (ids: readonly string[]) => ids.map((id) => ctx.skills.get(id)?.name ?? id).join(", ");
+	if (skillId !== undefined && skipped.has(skillId)) return { ok: false, status: 409, error: `${skippedNames([skillId])} is skipped in this class. Un-skip it first (on the class page or in Short question).` };
 	let chosen: string[] | undefined;
 	if (skillIds !== undefined) {
 		if (mode !== "practice") return { ok: false, status: 400, error: "skillIds is only for practice" };
 		chosen = [...new Set(skillIds)];
 		if (chosen.length === 0) return { ok: false, status: 400, error: "Choose at least one skill to practice" };
 		if (chosen.some((id) => !p.order.includes(id))) return { ok: false, status: 400, error: "A chosen skill is not in this class" };
+		const chosenSkipped = chosen.filter((id) => skipped.has(id));
+		if (chosenSkipped.length > 0) return { ok: false, status: 409, error: `Skipped in this class: ${skippedNames(chosenSkipped)}. Un-skip ${chosenSkipped.length === 1 ? "it" : "them"} first, or leave ${chosenSkipped.length === 1 ? "it" : "them"} out.` };
 		// a locked skill cannot be taught from its prerequisites: it has to be learned first
 		if (chosen.some((id) => p.locked.includes(id))) return { ok: false, status: 409, error: "A locked skill cannot be practiced — learn what it builds on first" };
 	}
+	// WP11 review 1, finding 10: the skills the learner asked to focus on come first in Practice all and in a review batch
+	const focused = focusedSkills(course.skillFocus);
 	let ids: string[];
 	switch (mode) {
 		case "learn":
@@ -1294,13 +1363,13 @@ export function createCourseSession(
 			// "Practice all" practices what is learned but not known yet
 			// "Practice all" mixes its order (owner, 2026-11-13): practice that interleaves skills holds better than a block
 			// a chosen set (any learned or next-up skill) is mixed the same way
-			ids = chosen !== undefined ? shuffled(chosen) : skillId !== undefined ? [skillId] : shuffled(p.learning);
+			ids = chosen !== undefined ? shuffled(chosen) : skillId !== undefined ? [skillId] : focusedFirst(shuffled(p.learning), focused);
 			if (ids.length === 0) return { ok: false, status: 409, error: "Nothing to practice yet — finish a lesson first" };
 			break;
 		case "review":
 			// one session's worth: the weakest, the stalest, a morale skill;
 			// the rest stay due for the next session
-			ids = pickReviewSkills(p, undefined, examReviewScoreOf(course, p, ctx));
+			ids = focusedReviewBatch(pickReviewSkills(p, undefined, examReviewScoreOf(course, p, ctx)), p.review, focused);
 			if (ids.length === 0) return { ok: false, status: 409, error: "Nothing needs review right now" };
 			break;
 		case "placement":
@@ -1352,7 +1421,10 @@ export function createCourseSession(
 	const chat = stores.chatStore.createChat(title, mode === "learn" || mode === "placement" ? undefined : "practice", link);
 	// pace: the dialog's pick, else the course's default; absent, stampNewSession falls back to the global default
 	const sessionPace = pace ?? course.pace;
-	stampNewSession(chat.id, { language: courseLanguage(course), ...(sessionPace ? { pace: sessionPace } : {}), learnerProfile: mode !== "placement" });
+	// WP11: the class's own practice difficulty (absent: the global default), and its teaching notes, frozen at birth
+	const sessionDifficulty = mode === "practice" || mode === "review" || mode === "check" ? course.difficulty : undefined;
+	const classNotes = classNotesBirth(course, mode);
+	stampNewSession(chat.id, { language: courseLanguage(course), ...(sessionPace ? { pace: sessionPace } : {}), ...(sessionDifficulty ? { difficulty: sessionDifficulty } : {}), learnerProfile: mode !== "placement", ...(classNotes ? { classNotes } : {}) });
 	stores.chatStore.saveMessages(chat.id, [
 		newCourseContextMessage({
 			courseTitle: course.title,
@@ -1375,7 +1447,9 @@ function createAskSession(course: CourseRecord, skillId?: string, skillIds?: rea
 	const link: ChatCourseLink = { courseId: course.id, mode: "ask", skillIds: [] };
 	const chat = stores.chatStore.createChat(courseSessionTitle("ask", course.title, []), undefined, link);
 	// the course's language; no learner profile (the Ask agent reads none)
-	stampNewSession(chat.id, { language: courseLanguage(course), learnerProfile: false });
+	// WP11: it reads the class's teaching notes (it is where they are edited), frozen at birth like every class session
+	const classNotes = classNotesBirth(course, "ask");
+	stampNewSession(chat.id, { language: courseLanguage(course), learnerProfile: false, ...(classNotes ? { classNotes } : {}) });
 	// The course record is NOT touched (review 1 finding 3): its updatedAt orders Today and the course list, and an Ask
 	// conversation is not studying. createChat already announces the new chat.
 	return { ok: true, value: { id: chat.id, title: chat.title, prompt: courseFirstMessage("ask", course.title, [], courseLanguage(course)) } };

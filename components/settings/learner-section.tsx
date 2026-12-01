@@ -127,6 +127,10 @@ export function LearnerSection({
 				<p className="text-right text-xs text-muted-foreground">
 					{noteDraft.length}/{LEARNER_NOTE_MAX}
 				</p>
+				{/* WP11: a class's own teaching notes win over this note for that class */}
+				<p className="text-xs text-muted-foreground" data-testid="learner-note-class-override">
+					Each class&apos;s teaching notes override this for that class.
+				</p>
 			</SettingsGroup>
 
 			<SettingsGroup label="Mistake patterns" testid="group-learner-stats">

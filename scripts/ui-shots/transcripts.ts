@@ -1,6 +1,7 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { buildSubagentSteer, type ChatCourseLink, type ChatRecord, type PlanTree } from "../../src/core/contracts.ts";
-import { newAnswerResult, type LhMessage } from "../../src/core/native-messages.ts";
+import { newAnswerResult, newTeachingFeedbackMarker, newThinkingMessage, type LhMessage } from "../../src/core/native-messages.ts";
+import { teachingFeedbackText } from "../../src/core/class-notes.ts";
 import { buildAnswer } from "../../src/core/question-core.ts";
 import { ids } from "./scenario.mjs";
 
@@ -152,6 +153,22 @@ function practice(start: number) {
 	const conclude = call("call_conclude", "conclude", { outcome: "solved", comment: "Correct on both counts." });
 	log.assistant("Right. Your ATP count leaves out the two ATP that were spent at the start.", conclude);
 	log.result(conclude, "Problem concluded.", { grades: [{ skill: "sk_glycolysis", grade: "good" }] });
+	// WP11: the learner stops the session to say how the class should be taught; saved to the class's notes
+	const feedbackText = "When I say I don't know, just tell me the answer and ask it again later.";
+	log.add(newTeachingFeedbackMarker(teachingFeedbackText({ text: feedbackText, scope: "class" }), { text: feedbackText, scope: "class", courseId: ids.biology, change: { kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: feedbackNote, id: feedbackNote.id, stamp: feedbackNote.updatedAt } }));
+	log.assistant("Got it: when you don't know, I'll tell you plainly and come back to it later in the session.");
+	// WP11: a recall item the learner does not know: revealed with a hook, concluded honestly, re-asked later
+	const recall = call("call_problem_recall", "problem", {
+		mode: "recall", skills: ["sk_ferment"],
+		statement: "Name the molecule that lactate fermentation regenerates so glycolysis can keep running.",
+		modelSolution: "NAD⁺ (pyruvate takes the electrons from NADH and becomes lactate).",
+	});
+	log.assistant(recall);
+	log.result(recall, "Problem posed.", null);
+	log.add(newThinkingMessage("call_problem_recall", "", undefined, { surrender: true }));
+	const revealed = call("call_conclude_recall", "conclude", { outcome: "surrendered", verdict: "Not recalled: NAD⁺.", rung: null, missClass: "cue", retest: true });
+	log.assistant("It's **NAD⁺**. Hook: fermentation is glycolysis's *NAD⁺ refill station*: pyruvate takes NADH's electrons, and NAD⁺ is free to carry the next ones. I'll ask it again in a different way in a few minutes.", revealed);
+	log.result(revealed, "Problem concluded.", { grades: [{ skill: "sk_ferment", grade: "again" }] });
 	const pending = call("call_problem_open", "problem", {
 		mode: "composition", skills: ["sk_glycolysis", "sk_ferment"],
 		statement: "A student claims muscle cells stop generating ATP entirely when oxygen supply falls. Use **glycolysis** and **lactate fermentation** to assess the claim. Name the electron carrier that must be regenerated.",
@@ -191,6 +208,12 @@ function ask(start: number) {
 	log.assistant(overview);
 	log.result(overview, "Quiz 3 needs Glycolysis and Fermentation.", null);
 	log.assistant("Nearly: Quiz 3 needs **glycolysis** and **fermentation**. Glycolysis is learned; fermentation (Lecture 3) is not yet, so start there.");
+	// WP11: how the class is taught, from Short question
+	log.user("For this class, start lessons with a diagram before any words.");
+	const saveNote = call("call_note", "class_note_save", { text: "Start lessons with a diagram before any words", mode: "learn" });
+	log.assistant(saveNote);
+	log.result(saveNote, "Saved to the class's teaching notes.", { change: { kind: "teaching-note", courseId: ids.biology, action: "added", before: null, after: askNote, id: askNote.id, stamp: askNote.updatedAt } });
+	log.assistant("Saved for this class: lessons start with a diagram.");
 	return log.messages;
 }
 
@@ -211,6 +234,21 @@ export function uiLectures(day: number) {
 		l(4, "Lecture 4: The proton gradient", -1, "The respiratory chain and ATP synthase", ["sk_gradient"]),
 		lecture5,
 		l(6, "Lecture 6: The Calvin cycle", 13, "Carbon fixation", ["sk_calvin"]),
+	];
+}
+
+/** WP11: the class's teaching notes (fixture.ts), two of them written in the transcripts above, so their cards hold. */
+export let feedbackNote = { id: "tn_ui_feedback", text: "When I say I don't know, just tell me the answer and ask it again later.", source: "session" as const, chatId: ids.practice, createdAt: "", updatedAt: "" };
+export let askNote = { id: "tn_ui_diagram", text: "Start lessons with a diagram before any words", source: "short-question" as const, mode: "learn" as const, chatId: ids.ask, createdAt: "", updatedAt: "" };
+export function uiTeachingNotes(day: number) {
+	const at = (h: number) => new Date(day - h * 3_600_000).toISOString();
+	feedbackNote = { ...feedbackNote, createdAt: at(2), updatedAt: at(2) };
+	askNote = { ...askNote, createdAt: at(2.5), updatedAt: at(2.5) };
+	return [
+		{ id: "tn_ui_steps", text: "Number the steps of every pathway; no prose paragraphs.", source: "class-page" as const, createdAt: at(80), updatedAt: at(80) },
+		{ id: "tn_ui_short", text: "Keep practice problems to one skill each.", source: "class-page" as const, mode: "practice" as const, createdAt: at(30), updatedAt: at(30) },
+		askNote,
+		feedbackNote,
 	];
 }
 

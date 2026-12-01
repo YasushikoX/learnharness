@@ -337,11 +337,34 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 		if (value === undefined) delete out.classPosition;
 		else out.classPosition = value;
 	}
-	for (const key of ["title", "language", "note", "pace", "examDate", "folder"]) {
+	// WP11: the material kind and the class's practice difficulty sync like the title
+	for (const key of ["title", "language", "note", "pace", "examDate", "folder", "material", "difficulty"]) {
 		const m = threeWay(b?.[key], l[key], r[key], newer, b !== null);
 		if (m.value === undefined) delete out[key];
 		else out[key] = m.value;
 		if (m.conflict) overridden(key);
+	}
+	// WP11 review 1, finding 7: focus / skip merges three-way PER SKILL, so a skip on one device and a focus of another
+	// skill on the other both stay, and a clear (back to normal: the skill's entry gone) beats an untouched copy. Both
+	// devices changed the same skill: the later stamp wins (a clear has none: the newer side's), like the class position.
+	{
+		const ob = isObj(b?.skillFocus) ? b.skillFocus : {};
+		const ol = isObj(l.skillFocus) ? l.skillFocus : {};
+		const or = isObj(r.skillFocus) ? r.skillFocus : {};
+		const stampOf = (v: unknown) => (isObj(v) && typeof v.updatedAt === "string" ? v.updatedAt : null);
+		const merged: Obj = {};
+		for (const id of [...new Set([...Object.keys(ob), ...Object.keys(ol), ...Object.keys(or)])].sort()) {
+			const m = threeWay(ob[id], ol[id], or[id], newer, b !== null);
+			let value = m.value;
+			if (m.conflict) {
+				const ls = stampOf(ol[id]);
+				const rs = stampOf(or[id]);
+				value = ls !== null && rs !== null ? (ls >= rs ? ol[id] : or[id]) : newer === "local" ? ol[id] : or[id];
+			}
+			if (value !== undefined) merged[id] = value;
+		}
+		if (Object.keys(merged).length > 0) out.skillFocus = merged;
+		else delete out.skillFocus;
 	}
 	// The unit moves together: whichever side changed any of it since the base,
 	// or (both changed) the newer. Without a base, the newer side's.
@@ -381,8 +404,8 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 	// list, so it outlives the other device's copy of the item. Three-way against the base (review 1, finding 5): an item
 	// the base had that a side no longer lists at all (its tombstone dropped by the count cap) stays deleted. A side
 	// without the list (an older build) adds nothing and removes nothing.
-	// WP9: the lecture timeline merges exactly the same way
-	for (const key of ["assessments", "selfReports", "lectures"]) {
+	// WP9: the lecture timeline merges exactly the same way; WP11: so do the class's teaching notes
+	for (const key of ["assessments", "selfReports", "lectures", "teachingNotes"]) {
 		if (!Array.isArray(l[key]) && !Array.isArray(r[key])) continue;
 		out[key] = mergeEntries(newer === "local" ? l[key] : r[key], newer === "local" ? r[key] : l[key], b?.[key]);
 	}

@@ -169,7 +169,9 @@ describe("the practice hint marker", () => {
 		const text = practiceHintPrompt({ n: 2, earlier: [{ size: "slip", text: "Check the sign." }], thinking: "x=3", ink: true });
 		assert.match(text, /hint \(2 of 3\)/);
 		assert.match(text, /slip:.*nudge:|slip:[\s\S]*nudge:[\s\S]*carry:/);
-		assert.match(text, /`SIZE: slip`, `SIZE: nudge` or `SIZE: carry`/);
+		// WP11: a recall gap has its own two sizes, after the diagnosis
+		assert.match(text, /REASONING STALL[\s\S]*RECALL GAP[\s\S]*cue:[\s\S]*reveal:/);
+		assert.match(text, /`SIZE: slip`, `SIZE: nudge`, `SIZE: carry`, `SIZE: cue` or `SIZE: reveal`/);
 		assert.match(text, /1 \(slip\): Check the sign\./);
 		assert.match(text, /x=3/);
 		assert.match(text, /CURRENT handwriting/);

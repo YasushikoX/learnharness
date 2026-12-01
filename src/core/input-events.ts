@@ -31,7 +31,7 @@
 import { normalizeQuizType, CONFIDENCE_LEVELS, type QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
-import type { LhMessage } from "./native-messages.ts";
+import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { unshownFiguresNote } from "./figure-show.ts";
 import { keyPointsOfCall } from "./question-quality.ts";
@@ -43,11 +43,13 @@ import {
 	emptyCutOffIds,
 	isSideQuestionMarker,
 	danglingQuestionOf,
+	hasUnresolvedQuestion,
 	newAnswerResult,
 	newNextMessage,
 	newProblemDismissedMarker,
 	newReplyRecoveryMarker,
 	newSketchDisputeMarker,
+	newTeachingFeedbackMarker,
 	newThinkingMessage,
 	newUserMessage,
 	newMessageId,
@@ -63,6 +65,7 @@ import type { CourseMode } from "./contracts/course.ts";
 import type { SketchPayload } from "./contracts/sketch.ts";
 import { isSketchId, parseSketchPayload, SketchPayloadError, sketchRefOf } from "./sketch.ts";
 import { sketchStatesOf } from "./sketch-gate.ts";
+import { isTeachingNoteMode, teachingFeedbackText } from "./class-notes.ts";
 
 export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questionId: string; occurrence: PluginQuestionOccurrence; answer: JsonValue; thinking?: string; readingThinking?: string; images?: PluginSubmissionImages };
 export type PluginProblemSubmissionInput = { type: "plugin-problem-submission"; problemId: string; occurrence: PluginSubmissionOccurrence; submission: JsonValue; thinking?: string; images?: PluginProblemSubmissionImages };
@@ -97,6 +100,9 @@ export type ChatInput =
 			confidence?: number;
 			/** The learner pressed "I don't know": no answer is claimed, and no confidence goes with it. */
 			dontKnow?: true;
+			/** WP11: the learner pressed "I don't know" beside Hint: they do not know or cannot recall what the problem needs.
+			 *  The tutor reveals and teaches it at once, concludes the problem as surrendered and re-asks it later. */
+			surrender?: true;
 			/** Inline images (upstream: camera / plugin editors). */
 			images?: ImageContent[];
 			occurrence?: PluginSubmissionOccurrence;
@@ -113,7 +119,12 @@ export type ChatInput =
 	/** The learner's Finish lesson (owner, 2026-10-25): course Learn
 	 *  sessions only — logs the lesson finished (the skill becomes
 	 *  learned) and the teacher wraps up. */
-	| { type: "finish" };
+	| { type: "finish" }
+	/** WP11: the learner stops a class session to say how the class should be taught (core/class-notes.ts). "class" also
+	 *  saves it to the class's teaching notes (limited to this session's kind with `onlyThisMode`); "session" is for this
+	 *  session only. Either way the tutor answers in one line and goes on adapted. `saved` is the server's own: the note
+	 *  change the chat handler wrote (never read from the client). */
+	| { type: "feedback"; text: string; scope: "class" | "session"; onlyThisMode?: boolean; requestId?: string; saved?: { change: unknown; mode?: string; courseId: string } };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -214,11 +225,44 @@ export function dismissAppends(record: { messages: LhMessage[] }, input: Dismiss
 	return [newAnswerResult(input.toolCallId, pending.tool, input.answer, unshownFiguresNote(record.messages))];
 }
 
+/** WP11: Feedback is for a class session, never the placement test (it measures and is not taught). */
+export function assertFeedbackAllowed(record: { course?: { mode: string } }): void {
+	if (!record.course || record.course.mode === "placement" || record.course.mode === "ask") throw new ChatInputError("feedback input is a class-session affordance");
+}
+
+/** WP11: the learner's Feedback marker (pure). `saved` is the note the chat handler wrote ("This class"); `requestId`
+ *  rides its details so a retry of the same Feedback is recognized (review 1, finding 1). */
+export function feedbackMarkerFor(input: Extract<ChatInput, { type: "feedback" }>): LhMarkerMessage {
+	const mode = input.saved?.mode;
+	const content = teachingFeedbackText({ text: input.text.trim(), scope: input.saved ? "class" : "session", ...(isTeachingNoteMode(mode) ? { mode } : {}) });
+	return newTeachingFeedbackMarker(content, {
+		text: input.text.trim(),
+		scope: input.saved ? "class" : "session",
+		...(mode ? { mode } : {}),
+		...(input.saved ? { courseId: input.saved.courseId, change: input.saved.change } : {}),
+		...(input.requestId ? { requestId: input.requestId } : {}),
+	});
+}
+
+/** WP11 review 1, finding 1: has this Feedback (its request id) already landed, in the transcript or held? */
+export function feedbackSeen(record: { messages: readonly LhMessage[]; settings?: { heldFeedback?: readonly unknown[] } }, requestId: string | undefined): boolean {
+	if (!requestId) return false;
+	const is = (m: unknown) => {
+		const marker = m as { role?: string; customType?: string; details?: { requestId?: unknown } } | null;
+		return marker?.role === "custom" && marker.customType === "teaching-feedback" && marker.details?.requestId === requestId;
+	};
+	return record.messages.some(is) || (record.settings?.heldFeedback ?? []).some(is);
+}
+
 /** A malformed input event (the honest 400 — the orphan-trap discipline). */
 export class ChatInputError extends Error {}
 
 /** The most a learner may write when disputing a reading. */
 export const DISPUTE_MAX_CHARS = 2000;
+/** WP11 review 1, finding 1: a Feedback's client-minted request id. */
+const FEEDBACK_REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
+/** WP11: a Feedback box's text (a teaching note holds 500 characters: core/class-notes.ts NOTE_TEXT_MAX). */
+export const FEEDBACK_MAX_CHARS = 500;
 
 /** An input's optional sketch, validated (the honest 400 on a bad one). */
 function sketchOf(value: unknown): SketchPayload | undefined {
@@ -236,7 +280,8 @@ function sketchOf(value: unknown): SketchPayload | undefined {
  * require canonical server validation; this guard is not answer validation. */
 export function assertPluginQuestionInputAllowed(messages: readonly LhMessage[], input: unknown): void {
 	const type = input && typeof input === "object" ? (input as { type?: unknown }).type : undefined;
-	if (type === "plugin-question-answer" || type === "dismiss-plugin-question") return;
+	// WP11 review 1, finding 8: a Feedback over an open question is held, never appended next to it
+	if (type === "plugin-question-answer" || type === "dismiss-plugin-question" || type === "feedback") return;
 	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) {
 		throw new ChatInputError("Answer or dismiss the pending plugin question first");
 	}
@@ -342,8 +387,9 @@ export function parseChatInput(input: unknown): ChatInput {
 			const images = parseImages(i.images);
 			if (images && (sketch || i.sketchRef !== undefined)) throw new ChatInputError("thinking carries either a sketch or images, not both");
 			const occurrence = parseOptionalOccurrence(i.occurrence, images);
-			// A sketch or images may stand alone; without either the text is required.
-			if (typeof i.text !== "string" || (!sketch && !images && i.text.trim().length === 0)) {
+			// A sketch or images may stand alone; without either the text is required (WP11: not with "I don't know" beside Hint).
+			if (i.surrender !== undefined && i.surrender !== true) throw new ChatInputError("thinking surrender must be true");
+			if (typeof i.text !== "string" || (!sketch && !images && i.surrender !== true && i.text.trim().length === 0)) {
 				throw new ChatInputError("thinking input requires non-empty text or images");
 			}
 			if (i.sketchRef !== undefined && (sketch || !isSketchId(i.sketchRef))) {
@@ -358,6 +404,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			const mark = {
 				...(i.confidence !== undefined ? { confidence: i.confidence as number } : {}),
 				...(i.dontKnow ? { dontKnow: true as const } : {}),
+				...(i.surrender === true ? { surrender: true as const } : {}),
 			};
 			// A kept page re-sent with no new ink (M3): only its id travels; the server resolves it against the stored strokes.
 			const carried = {
@@ -379,6 +426,15 @@ export function parseChatInput(input: unknown): ChatInput {
 				: { type: "dispute", sketchId: i.sketchId };
 		case "finish":
 			return { type: "finish" };
+		case "feedback": {
+			if (typeof i.text !== "string" || i.text.trim().length === 0) throw new ChatInputError("feedback input requires text");
+			if (i.text.length > FEEDBACK_MAX_CHARS) throw new ChatInputError(`feedback text must be at most ${FEEDBACK_MAX_CHARS} characters`);
+			if (i.scope !== "class" && i.scope !== "session") throw new ChatInputError("feedback scope must be class or session");
+			if (i.onlyThisMode !== undefined && typeof i.onlyThisMode !== "boolean") throw new ChatInputError("feedback onlyThisMode must be a boolean");
+			// WP11 review 1, finding 1: the client's id for this one Feedback, kept across its retries (deduped server-side)
+			if (i.requestId !== undefined && (typeof i.requestId !== "string" || !FEEDBACK_REQUEST_ID.test(i.requestId))) throw new ChatInputError("feedback requestId must be 8 to 64 letters, digits, - or _");
+			return { type: "feedback", text: i.text, scope: i.scope, ...(i.onlyThisMode ? { onlyThisMode: true } : {}), ...(typeof i.requestId === "string" ? { requestId: i.requestId } : {}) };
+		}
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
@@ -434,11 +490,15 @@ export function inputAppends(
 			if (!active || active.toolCallId !== input.problemCallId) {
 				throw new ChatInputError("thinking input targets no active problem");
 			}
-			if (active.pluginProblem) throw new ChatInputError("This problem requires its registered submission editor");
+			// WP11 review 1, finding 12: "I don't know" claims no answer, so a plugin problem takes it without its editor: text
+			// only, and only for the exact occurrence (assertNativeSubmissionTarget above checked it against the active one)
+			if (active.pluginProblem && !(input.surrender && input.occurrence && !input.sketch && input.sketchRef === undefined && !input.images?.length)) {
+				throw new ChatInputError(input.surrender ? "\"I don't know\" on this problem needs its exact occurrence and no sketch or images" : "This problem requires its registered submission editor");
+			}
 			const ref = input.sketch ? sketchRefOf(input.sketch) : undefined;
 			return [
 				...dismissalConclusion(record),
-				newThinkingMessage(input.problemCallId, input.text, ref, { confidence: input.confidence, dontKnow: input.dontKnow }, input.images),
+				newThinkingMessage(input.problemCallId, input.text, ref, { confidence: input.confidence, dontKnow: input.dontKnow, surrender: input.surrender }, input.images),
 			];
 		}
 		case "next": {
@@ -477,6 +537,13 @@ export function inputAppends(
 			if (danglingQuestionOf(record.messages)) throw new ChatInputError("finish input requires no open question");
 			if (record.kind === "practice" && activeProblemOf(record.messages)) throw new ChatInputError("finish input requires no active problem");
 			return [...dismissalConclusion(record), newLessonFinishedMarker(record.course.mode as CourseMode)];
+		}
+		case "feedback": {
+			// WP11: a class session (not the placement test), never over an open question (its answer must stay adjacent:
+			// the chat handler holds a Feedback given then, review 1 finding 8)
+			assertFeedbackAllowed(record);
+			if (hasUnresolvedQuestion(record.messages)) throw new ChatInputError("Answer or dismiss the open question first");
+			return [...dismissalConclusion(record), feedbackMarkerFor(input)];
 		}
 	}
 }

@@ -45,8 +45,15 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	const settings = clampChatLevel(parsed.settings, effectiveSettings().models.strong);
 	// The one server-owned field (learner profile, 2026-11-11): frozen at birth, never in the body, so a replace-whole
 	// write from any client (including an older build) must not erase it.
-	const frozen = getChat(id)?.settings?.learnerProfile;
+	const held = getChat(id)?.settings;
+	const frozen = held?.learnerProfile;
 	if (frozen) settings.learnerProfile = frozen;
+	// WP11: the class's teaching notes, frozen at birth, are server-owned too
+	if (held?.classNotes) settings.classNotes = held.classNotes;
+	if (held?.classNotesSeen) settings.classNotesSeen = held.classNotesSeen;
+	// WP11 review 1, finding 8: Feedback held over an open question is the server's too (never from the body)
+	if (held?.heldFeedback) settings.heldFeedback = held.heldFeedback;
+	else delete settings.heldFeedback;
 	stores.chatStore.saveSettings(id, settings);
 	return Response.json({ settings });
 }

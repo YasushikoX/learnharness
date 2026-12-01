@@ -6,7 +6,7 @@ import { isLessonLanguage } from "../core/language.ts";
 import { PACES, type Pace } from "../core/pace.ts";
 import { sanitizeWeights, type SkillWeights } from "../core/exam-plan.ts";
 import { mergeSkillLines } from "../core/skills.ts";
-import { CLASS_CHANGE_TOOLS, type ClassChange, type ClassFactsPort, type ClassField, type NoteFields, type WeightEntry } from "../agent/tools/class-facts.ts";
+import { CLASS_CHANGE_TOOLS, type ClassChange, type ClassFactsPort, type ClassField, type NoteFields, type SessionNotePort, type WeightEntry } from "../agent/tools/class-facts.ts";
 import {
 	createAssessment,
 	deleteAssessment,
@@ -24,6 +24,12 @@ import { courseView, parseFolderField, parseTitleField, renameCourse, setCourseF
 import { classLectures, createLecture, deleteLecture, lectureLinksStale, revertLectureChange, revertPositionChange, setClassPosition, updateLecture } from "./lectures.ts";
 import { getLectureNote, listLectureNotes, restoreLectureNoteFields, updateLectureNote } from "./lecture-notes.ts";
 import { stores } from "./stores.ts";
+import { addTeachingNote, heldFeedbackOf, removeTeachingNote, revertTeachingNoteChange, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNoteChangeStatus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
+import { isClassMaterial, noteModeOf, TEACHING_FEEDBACK_MARKER, type TeachingNoteChange } from "../core/class-notes.ts";
+import { isDifficulty, DIFFICULTIES } from "../core/difficulty.ts";
+import { sanitizeSkillFocus, type SkillFocusState } from "../core/skill-focus.ts";
+import { draftRequestState, startCourseDraft, undoDraftRequest } from "./courses.ts";
+import type { LhMessage } from "../core/native-messages.ts";
 
 /**
  * Short question's class changes — the port its tools write through, the change cards' status and Undo (WP8; generalized
@@ -50,6 +56,11 @@ function settingOf(course: CourseRecord, field: ClassField): string | null {
 			return course.pace ?? null;
 		case "folder":
 			return course.folder ?? null;
+		// WP11
+		case "material":
+			return course.material ?? null;
+		case "difficulty":
+			return course.difficulty ?? null;
 	}
 }
 
@@ -81,6 +92,15 @@ function writeSetting(courseId: string, field: ClassField, value: string | null,
 			out = setCourseFolder(courseId, parsed.folder);
 			break;
 		}
+		// WP11: how the class is taught (null: back to the default)
+		case "material":
+			if (value !== null && !isClassMaterial(value)) return fail("material must be reasoning, memorization or mixed, or null for the default (mixed)");
+			out = setCourseMaterial(courseId, value ?? undefined);
+			break;
+		case "difficulty":
+			if (value !== null && !isDifficulty(value)) return fail(`difficulty must be ${DIFFICULTIES.map((d) => d.id).join(", ")}, or null for the default`);
+			out = setCourseDifficulty(courseId, value ?? undefined);
+			break;
 	}
 	return out ? { ok: true, value: out } : { ok: false, status: 404, error: "Unknown course" };
 }
@@ -146,33 +166,63 @@ export function changeStatus(course: CourseRecord, change: ClassChange): ChangeS
 			const note = getLectureNote(course.id, change.noteId);
 			return note && same(noteFields(note), change.after) ? "applied" : "changed";
 		}
+		// WP11
+		case "teaching-note":
+			return teachingNoteChangeStatus(course, change);
+		case "focus": {
+			const held = sanitizeSkillFocus(course.skillFocus);
+			return Object.entries(change.after).every(([id, s]) => (held[id]?.state ?? null) === s) ? "applied" : "changed";
+		}
+		// review 1, finding 11: while it runs, or while its proposal is the one waiting
+		case "redraft":
+			return draftRequestState(course.id, change.requestId) === "gone" ? "changed" : "applied";
 	}
 }
 
-/** One tool result's change, read from the chat record (never from the client). */
-function changeIn(chatId: string, toolCallId: string): { courseId: string; change: ClassChange } | null {
+/** The change cards of a chat, by their key: a class tool's result (its tool call id) in Short question, or (WP11) a
+ *  teaching session's `class_note_save` result and a Feedback marker (its message id) in any class session. Read from the
+ *  record, never from the client. A teaching session's tools write only teaching notes. */
+function changesOf(chat: { course?: { mode: string; courseId: string }; messages: readonly LhMessage[]; settings?: { heldFeedback?: unknown } }): Array<{ key: string; change: ClassChange }> {
+	if (!chat.course) return [];
+	const ask = chat.course.mode === "ask";
+	const out: Array<{ key: string; change: ClassChange }> = [];
+	// WP11 review 1, finding 8: a Feedback held over an open question has its card (and Undo) before it is in the transcript
+	const inTranscript = new Set(chat.messages.map((m) => m.id));
+	const held = heldFeedbackOf(chat).filter((m) => !inTranscript.has(m.id));
+	for (const m of [...chat.messages, ...held]) {
+		const role = (m as { role?: string }).role;
+		let key: string | null = null;
+		let change: ClassChange | undefined;
+		if (role === "toolResult") {
+			const r = m as unknown as ToolResultMessage;
+			if (r.isError || !CLASS_CHANGE_TOOLS.includes(r.toolName)) continue;
+			change = (r.details as { change?: ClassChange } | undefined)?.change;
+			if (!ask && change?.kind !== "teaching-note") continue;
+			key = r.toolCallId;
+		} else if (role === "custom" && (m as { customType?: string }).customType === TEACHING_FEEDBACK_MARKER) {
+			change = ((m as { details?: unknown }).details as { change?: ClassChange } | null)?.change;
+			key = m.id;
+		}
+		if (key && change && typeof change === "object" && typeof change.kind === "string") out.push({ key, change });
+	}
+	return out;
+}
+
+/** One change card's change, read from the chat record (never from the client). */
+function changeIn(chatId: string, key: string): { courseId: string; change: ClassChange } | null {
 	const chat = stores.chatStore.getChat(chatId);
-	const courseId = chat?.course?.mode === "ask" ? chat.course.courseId : null;
-	if (!chat || !courseId) return null;
-	const result = chat.messages.find((m) => (m as { role?: string }).role === "toolResult" && (m as ToolResultMessage).toolCallId === toolCallId) as ToolResultMessage | undefined;
-	if (!result || result.isError || !CLASS_CHANGE_TOOLS.includes(result.toolName)) return null;
-	const change = (result.details as { change?: ClassChange } | undefined)?.change;
-	return change && typeof change === "object" && typeof change.kind === "string" ? { courseId, change } : null;
+	if (!chat?.course) return null;
+	const found = changesOf(chat).find((c) => c.key === key);
+	return found ? { courseId: chat.course.courseId, change: found.change } : null;
 }
 
 /** GET /api/chats/[id]/class-changes: every change card's status in one request. */
 export function classChangeStatuses(chatId: string): Record<string, ChangeStatus> {
 	const chat = stores.chatStore.getChat(chatId);
-	if (chat?.course?.mode !== "ask") return {};
+	if (!chat?.course) return {};
 	const course = stores.courseStore.getCourse(chat.course.courseId);
 	const out: Record<string, ChangeStatus> = {};
-	for (const m of chat.messages) {
-		const r = m as ToolResultMessage;
-		if ((m as { role?: string }).role !== "toolResult" || r.isError || !CLASS_CHANGE_TOOLS.includes(r.toolName)) continue;
-		const change = (r.details as { change?: ClassChange } | undefined)?.change;
-		if (!change || typeof change.kind !== "string") continue;
-		out[r.toolCallId] = course ? changeStatus(course, change) : "changed";
-	}
+	for (const { key, change } of changesOf(chat)) out[key] = course ? changeStatus(course, change) : "changed";
 	return out;
 }
 
@@ -218,6 +268,19 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 		}
 		case "note":
 			return restoreLectureNoteFields(courseId, change.noteId, change.before) ? done : { ok: false, status: 404, error: "The lecture note was deleted" };
+		// WP11
+		case "teaching-note": {
+			const out = revertTeachingNoteChange(courseId, change);
+			return out.ok ? done : out;
+		}
+		case "focus": {
+			const out = setSkillFocus(courseId, change.before);
+			return out.ok ? done : out;
+		}
+		case "redraft": {
+			const out = undoDraftRequest(courseId, change.requestId, change.previous);
+			return out.ok ? done : out;
+		}
 		case "assessment":
 			break;
 	}
@@ -360,5 +423,46 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 			if (!after) return { ok: false, error: "the title must have some text and the date must be a real date" };
 			return { ok: true, change: { kind: "note", courseId, noteId, before: noteFields(before), after: noteFields(after) } };
 		},
+		// WP11: how the class is taught, and what is taught
+		teachingNotes: () => teachingNotesOf(courseId) ?? [],
+		saveTeachingNote: (id, input) => {
+			const out = id ? updateTeachingNote(courseId, id, input) : addTeachingNote(courseId, { text: input.text ?? "", source: "short-question", ...(input.mode ? { mode: input.mode } : {}), chatId });
+			return out.ok ? { ok: true, change: out.value } : { ok: false, error: out.error };
+		},
+		removeTeachingNote: (id) => {
+			const out = removeTeachingNote(courseId, id);
+			return out.ok ? { ok: true, change: out.value } : { ok: false, error: out.error };
+		},
+		setFocus: (edits) => {
+			const out = setSkillFocus(courseId, edits);
+			if (!out.ok) return { ok: false, error: out.error };
+			return { ok: true, change: { kind: "focus", courseId, before: out.value.before, after: out.value.after, names: Object.fromEntries(names(out.value.course)) } };
+		},
+		redraft: (instruction) => {
+			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page. The card
+			// keeps the request's id and the proposal that waited before, for its Undo (review 1, finding 11)
+			const previous = stores.courseStore.getCourse(courseId)?.draft ?? null;
+			const requestId = `rd_${crypto.randomUUID().slice(0, 12)}`;
+			const out = startCourseDraft(courseId, undefined, { request: instruction, requestId });
+			return out.ok ? { ok: true, change: { kind: "redraft", courseId, requestId, instruction, previous } } : { ok: false, error: out.error };
+		},
 	};
 }
+
+/** WP11: the port a teaching session's `class_note_save` writes through; null outside a class session that reads notes
+ *  (the placement test, Short question: it has its own tools). */
+export function sessionNotePort(chatId: string): SessionNotePort | null {
+	const chat = stores.chatStore.getChat(chatId);
+	const link = chat?.course;
+	if (!link || link.mode === "ask") return null;
+	const family = noteModeOf(link.mode);
+	if (family === null || family === "all") return null;
+	return {
+		save: ({ text, onlyThisMode }) => {
+			const out = addTeachingNote(link.courseId, { text, source: "session", ...(onlyThisMode ? { mode: family } : {}), chatId });
+			return out.ok ? { ok: true, change: out.value } : { ok: false, error: out.error };
+		},
+	};
+}
+
+export type { TeachingNoteChange };

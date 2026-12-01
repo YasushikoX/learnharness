@@ -214,6 +214,9 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await capture(61, "class-where-you-stand", "Next up with Where you stand: the class's lecture, what you have learned, the next quiz's readiness, the gap's Start.", testId("course-next-up"));
 		await scroll(testId("lectures"), "center");
 		await capture(62, "class-lectures", "The lecture timeline in the side panel: the class's position marked, skills per lecture.", testId("lectures"));
+		// WP11: how the class is taught: Material and Problem size beside Pace, and the Teaching notes section
+		await scroll(testId("teaching-notes"), "center");
+		await capture(69, "class-teaching-notes", "Teaching notes in the side panel (with Material and Problem size above): source, day and sessions per note.", { around: [testId("class-settings"), testId("teaching-notes")], pad: 12 });
 		await click(testId(`material-remove-${ids.material}`));
 		await visible(testId(`material-remove-confirm-${ids.material}`));
 		await capture(6, "class-files", "Class files in the side panel with the remove confirm open.", testId("class-files"));
@@ -225,6 +228,20 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await page.waitForSelector(testId("class-side-panel"), { hidden: true });
 		await capture(65, "class-panel-collapsed", "The class page at 1440 with the side panel collapsed from the header's panel button.");
 		await click(testId("class-panel-collapse"));
+		await visible(testId("class-side-panel"));
+		// WP11 review 1, finding 4: a skipped skill sits under Skipped with Un-skip (skipped for this shot only, then back)
+		const skipFocus = (state) => page.evaluate(async (courseId, focus) => {
+			const res = await fetch(`/api/courses/${courseId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skillFocus: { sk_calvin: focus } }) });
+			if (!res.ok) throw new Error(`skip: ${res.status}`);
+		}, ids.biology, state);
+		await skipFocus("skip");
+		await settle(); // the open page refetches on the change: let it finish before leaving
+		await visit(course, matchesCourse);
+		await scroll(testId("course-skipped"), "center");
+		await capture(75, "class-skipped", "A skipped skill: under Skipped with Un-skip, never a Learn or Practice button, until it is un-skipped.", { around: [testId("course-skipped")], pad: 12 });
+		await skipFocus(null);
+		await settle();
+		await visit(course, matchesCourse);
 		await visible(testId("class-side-panel"));
 		// Windows draws its minimise / maximise / close buttons over the top-right corner (owner, 2026-11-29: the panel
 		// toggle was hidden behind them). Simulated here: their width in --lh-wco-right (what Chromium's titlebar-area env
@@ -326,6 +343,20 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		const cards = await page.$$(testId("class-change"));
 		if (cards.length > 0) await cards.at(-1).evaluate(node => node.scrollIntoView({ block: "center" }));
 		await capture(63, "ask-class-cards", "Short question's change cards: a lecture moved, the class position, an exam weight, each with Undo.");
+		// WP11: the teaching-note card Short question wrote
+		const noteCards = await page.$$(testId("class-change"));
+		if (noteCards.length > 0) await noteCards.at(-1).evaluate(node => node.scrollIntoView({ block: "center" }));
+		await capture(72, "ask-note-card", "Short question saved a teaching note for this class (lessons only), with Undo.");
+		// WP11: Feedback in a practice session: the card in the transcript, the revealed fact, and the popover open
+		await visit(`/chat/${ids.practice}`, testId("practice-dock"));
+		await (await visible(testId("teaching-feedback"))).evaluate(node => node.scrollIntoView({ block: "start" }));
+		await capture(70, "practice-feedback", "Practice: the learner's Feedback saved to the class notes (Undo, Open class page), then I don't know: the fact revealed with a hook.");
+		await visit(`/chat/${ids.practice}?feedback=1`, testId("feedback-popover"));
+		await capture(71, "feedback-popover", "Feedback beside Finish: what should change, This class (only in practice) or Only this session.", { around: [testId("session-feedback"), testId("feedback-popover")], pad: 24 });
+		await page.setViewport(narrow);
+		await visit(`/chat/${ids.practice}?feedback=1`, testId("feedback-popover"));
+		await capture(74, "feedback-popover-1024", "The Feedback popover at 1024 × 768.");
+		await page.setViewport(desktop);
 
 		const session = `[data-session-id="${ids.lesson}"]`;
 		await (await visible(session)).click({ button: "right" });
@@ -479,6 +510,10 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 			await visit(course, matchesCourse);
 			await capture(30, "class-1024", "Class overview at 1024 × 768.");
 			await click(testId("class-panel-toggle"));
+			// WP11: the Teaching notes section in the 1024 sheet
+			await scroll(testId("teaching-notes"), "center");
+			await capture(73, "class-teaching-notes-1024", "Teaching notes in the side panel sheet at 1024 × 768.");
+			await scroll(testId("class-files"), "start");
 			await visible(testId("class-files"));
 			await capture(31, "class-1024-panel", "Class overview at 1024 × 768 with the side panel opened from the header.");
 			await page.setViewport(desktop);

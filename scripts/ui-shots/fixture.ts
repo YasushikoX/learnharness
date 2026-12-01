@@ -35,7 +35,7 @@ const { courseStore } = await import("../../src/store/courses.ts");
 const { sourceOrganizationStore } = await import("../../src/store/source-organization.ts");
 const { courseGlossary } = await import("../../src/server/material-indexing.ts");
 const { owesTutorReply } = await import("../../src/core/native-messages.ts");
-const { seedChats, stampClassFacts, uiLectures } = await import("./transcripts.ts");
+const { seedChats, stampClassFacts, uiLectures, uiTeachingNotes } = await import("./transcripts.ts");
 const { lectureLinkKeyOf } = await import("../../src/server/lectures.ts");
 const { biology, calculus, coverageItems, seedCurriculum, skillLines } = await import("./curriculum.ts");
 
@@ -91,6 +91,9 @@ const courses: CourseRecord[] = [
 		// WP9: the lecture timeline and where the class is (as the Ask transcript set them)
 		lectures: uiLectures(day),
 		classPosition,
+		// WP11: how the class is taught (two of the notes were written in the practice and Ask transcripts)
+		teachingNotes: uiTeachingNotes(day),
+		material: "memorization",
 	},
 	{
 		id: ids.calculus, title: "Calculus I", createdAt, updatedAt: createdAt, status: "active",

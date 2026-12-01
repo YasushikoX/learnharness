@@ -582,14 +582,16 @@ describe("Short question edits everything about the class", () => {
 
 	const NEW_TOOLS = ["lectures_list", "lecture_save", "lecture_remove", "class_position_set", "skill_weights_set", "class_update", "class_overview"];
 
-	it("offers the new tools (weights only with a map); none deletes the class or its files, approves or re-drafts the map, or reaches Settings", () => {
+	// WP11 (owner, 2026-11-30: "Short question should have full control over the class"): re-drafting the map with the
+	// learner's instruction is allowed now (its proposal still waits for approval on the page); the rest stays refused
+	it("offers the new tools (weights only with a map); none deletes the class or its files, approves the map, or reaches Settings", () => {
 		const { courseId } = approvedCourse();
 		const chatId = askChat(courseId);
 		const tools = classFactsTools(changes.classFactsPort(chatId)!);
 		for (const name of NEW_TOOLS) assert.ok(name in tools, name);
 		for (const name of Object.keys(tools)) assert.ok((ASK_TOOL_NAMES as readonly string[]).includes(name), name);
 		assert.deepEqual(
-			Object.keys(tools).filter((n) => /delete|approve|draft|setting|file|material_remove/i.test(n)),
+			Object.keys(tools).filter((n) => /delete|approve|setting|file|material_remove/i.test(n) || (/draft/i.test(n) && n !== "skill_map_redraft")),
 			[],
 			"no tool for the disallowed actions",
 		);
@@ -597,7 +599,8 @@ describe("Short question edits everything about the class", () => {
 		assert.ok(!("skill_weights_set" in classFactsTools(changes.classFactsPort(early)!)));
 		const agent = createAskAgent({ classFacts: tools }, { engine: scripted([]) });
 		assert.match(agent.state.systemPrompt, /## The rest of the class page/);
-		assert.match(agent.state.systemPrompt, /You cannot delete the class or its files, approve or re-draft the skill map, or change Settings\. When asked, say where: deleting the class is "Delete class…"/);
+		assert.match(agent.state.systemPrompt, /Only three things are not: deleting the class or its files, approving the skill map, and the app's Settings \(which apply to every class\)\. When asked, say where: deleting the class is "Delete class…"/);
+		assert.doesNotMatch(agent.state.systemPrompt, /approve or re-draft the skill map/, "the old refusal of re-drafting is gone");
 	});
 
 	it("lecture_save (by number, a spoken date) and lecture_remove, each a card with Undo; a lecture read from the files comes back on Undo", async () => {

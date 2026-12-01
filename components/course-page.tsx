@@ -306,6 +306,12 @@ function SkillRow({
 						said: {STANCE_LABELS[skill.selfReport.stance]}
 					</span>
 				)}
+				{skill.focus === "skip" && (
+					// WP11 review 1, finding 4: the row says it is skipped wherever it shows (the narrowed list too)
+					<span className="shrink-0 text-meta text-muted-foreground" data-testid={`skill-skipped-${skill.id}`}>
+						skipped
+					</span>
+				)}
 				{!skill.learned && skill.missing.length > 0 && <LockIcon role="img" aria-label="locked" data-testid={`skill-lock-${skill.id}`} className="size-3.5 shrink-0 text-muted-foreground" />}
 				{isDue(skill, now) && <DueChip />}
 				<span className="w-24 shrink-0">
@@ -642,8 +648,29 @@ export function CourseBody({
 	// To review, the rest in Learning or Known (the counts elsewhere still read data.known / data.learning).
 	const fromElsewhere = new Set(data.contextCheck);
 	const toReview = new Set(data.review);
-	const learning = data.learning.filter((id) => !fromElsewhere.has(id) && !toReview.has(id));
-	const known = data.known.filter((id) => !fromElsewhere.has(id) && !toReview.has(id));
+	// WP11 review 1, finding 4: a skipped skill shows once, in Skipped, with Un-skip (never a Learn or Practice button)
+	const skippedIds = new Set(skills.filter((s) => s.focus === "skip").map((s) => s.id));
+	const unskipped = (ids: readonly string[]) => ids.filter((id) => !skippedIds.has(id));
+	const learning = data.learning.filter((id) => !fromElsewhere.has(id) && !toReview.has(id) && !skippedIds.has(id));
+	const known = data.known.filter((id) => !fromElsewhere.has(id) && !toReview.has(id) && !skippedIds.has(id));
+	const contextList = unskipped(data.contextCheck);
+	const lockedList = unskipped(data.locked);
+	const skippedList = skills.filter((s) => skippedIds.has(s.id)).map((s) => s.id);
+	const [unskipError, setUnskipError] = useState<string | null>(null);
+	const [unskipping, setUnskipping] = useState(false);
+	const unskip = async (skillId: string) => {
+		setUnskipping(true);
+		setUnskipError(null);
+		try {
+			const res = await fetch(`/api/courses/${course.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skillFocus: { [skillId]: null } }) });
+			if (!res.ok) setUnskipError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Could not un-skip it (${res.status})`);
+		} catch {
+			setUnskipError("Could not reach the server — try again.");
+		} finally {
+			setUnskipping(false);
+			onChanged?.();
+		}
+	};
 	const fadingCount = data.plan.reviewFading ?? 0;
 	const dueNowCount = data.review.length - fadingCount;
 	const [allMissed, setAllMissed] = useState(false);
@@ -663,7 +690,7 @@ export function CourseBody({
 	const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
 	const canChoose = (id: string) => {
 		const s = byId.get(id);
-		return s !== undefined && (s.learned || s.missing.length === 0);
+		return s !== undefined && s.focus !== "skip" && (s.learned || s.missing.length === 0);
 	};
 	const toggleChosen = (id: string) =>
 		setChosen((prev) => {
@@ -740,8 +767,15 @@ export function CourseBody({
 			{practiceOnly(s)}
 		</>
 	);
+	/** WP11 review 1, finding 4: a skipped skill starts nothing until it is un-skipped. */
+	const unskipAction = (s: CourseSkillView) => (
+		<button type="button" className={cn(BTN, "lh-touch")} disabled={busy || unskipping} data-testid={`unskip-${s.id}`} onClick={() => void unskip(s.id)}>
+			Un-skip
+		</button>
+	);
 	/** The flat list's per-row button: the same one the section the skill would sit in shows. */
 	const actionsFor = (s: CourseSkillView) => {
+		if (skippedIds.has(s.id)) return unskipAction(s);
 		if (contextIds.has(s.id)) return contextActions(s);
 		if (nextUpIds.has(s.id)) return learnPractice(s);
 		if (s.learned && !s.known) return practiceLearnAgain(s);
@@ -961,16 +995,16 @@ export function CourseBody({
 								</details>
 							)}
 
-							{data.contextCheck.length > 0 && (
+							{contextList.length > 0 && (
 								<section data-testid="course-context-check">
 									<div className={SECTION_HEAD}>
-										From another class<span className={HEAD_COUNT}>{data.contextCheck.length}</span>
+										From another class<span className={HEAD_COUNT}>{contextList.length}</span>
 									</div>
 									<p className="mb-2 text-xs text-muted-foreground">
 										You already have these from another course. A short check confirms each one works the same way here — optional, nothing is locked behind it.
 									</p>
 									<RowList>
-										{list(data.contextCheck).map((s) => (
+										{list(contextList).map((s) => (
 											<SkillRow key={s.id} skill={s} names={names} now={now} actions={contextActions(s)} />
 										))}
 									</RowList>
@@ -1006,13 +1040,28 @@ export function CourseBody({
 								</section>
 							)}
 
-							{data.locked.length > 0 && (
+							{skippedList.length > 0 && (
+								<section data-testid="course-skipped">
+									<div className={SECTION_HEAD}>
+										Skipped<span className={HEAD_COUNT}>{skippedList.length}</span>
+									</div>
+									<p className="mb-2 text-xs text-muted-foreground">Left out of Next up, lessons, practice and reviews of this class until you un-skip them.</p>
+									{unskipError && (
+										<p role="alert" className="mb-2 text-xs text-error" data-testid="unskip-error">
+											{unskipError}
+										</p>
+									)}
+									<RowList>{list(skippedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={unskipAction(s)} />)}</RowList>
+								</section>
+							)}
+
+							{lockedList.length > 0 && (
 								<details data-testid="course-locked" className="group">
 									<summary className={cn(SECTION_HEAD, DETAILS_HEAD)}>
 										<ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
-										Locked<span className={HEAD_COUNT}>{data.locked.length}</span>
+										Locked<span className={HEAD_COUNT}>{lockedList.length}</span>
 									</summary>
-									<RowList>{list(data.locked).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} />)}</RowList>
+									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} />)}</RowList>
 								</details>
 							)}
 
@@ -1506,6 +1555,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 					courseId={courseId}
 					courseTitle={data.course.title}
 					pace={data.course.pace}
+					// WP11: how the class is taught
+					teaching={{ notes: data.course.teachingNotes, material: data.course.material, difficulty: data.course.difficulty, sessions: data.sessions.map((s) => ({ id: s.id, mode: s.mode })) }}
 					files={files}
 					dropping={dropping}
 					setup={setup}

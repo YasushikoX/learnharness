@@ -649,6 +649,12 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[], hiddenDisp
 			});
 			return;
 		}
+		case "teaching-feedback": {
+			// WP11: the learner's Feedback from a session: a user-side card (what they said, where it was saved, Undo).
+			out.push({ id: marker.id, role: "user", parts: [{ type: "data-teaching-feedback", id: `tf_${marker.id}`, data: { ...(marker.details as object), markerId: marker.id } }] });
+			return;
+		}
+		case "class-notes-update":
 		case "side-question":
 		case "side-question-told":
 		case "practice-hint":

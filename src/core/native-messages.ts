@@ -98,7 +98,11 @@ export interface LhMarkerMessage {
 		| "side-question-told"
 		| "practice-hint"
 		| "check-nudge"
-		| "reply-recovery";
+		| "reply-recovery"
+		/** WP11 (core/class-notes.ts): a class teaching-note change delivered to a live session (hidden), and the learner's
+		 *  Feedback from the session (a learner input with its card). */
+		| "class-notes-update"
+		| "teaching-feedback";
 	/** The model-facing text ("" for plan blocks — UI-only). */
 	content: string;
 	display: boolean;
@@ -418,6 +422,10 @@ export function newGraphContextMessage(picks: readonly GraphContextPick[], chain
 	};
 }
 
+/** WP11: what "I don't know" beside Hint tells the tutor (core/class-notes.ts; practice doctrine §VI). */
+export const SURRENDER_LINE =
+	"[The learner pressed *I don't know* beside Hint: they do not know, or cannot recall, what this problem needs. Do not run the hint ladder and do not ask them to try first. In this reply: say plainly what the missing fact or step is (a fact with a one-line memory hook; a step with the one idea that makes it work), then conclude the problem as `surrendered` with missClass `cue` (or the class that fits a step) and retest true. Re-ask it later in this session, after one or two other problems, in a fresh wording, and once more near the end.]";
+
 /** The learner's thinking submission (ONE send lane, owner round
  *  2026-10-05): the register is no longer declared by a button — the
  *  model READS the text to tell working traces from claimed answers. The
@@ -428,7 +436,7 @@ export function newThinkingMessage(
 	problemCallId: string,
 	text: string,
 	sketch?: SketchRef,
-	mark?: { confidence?: number; dontKnow?: boolean },
+	mark?: { confidence?: number; dontKnow?: boolean; surrender?: boolean },
 	/** Inline images (upstream's plugin / camera channel). A thinking carries a sketch OR images, never both. */
 	images?: readonly ImageContent[],
 ): LhMarkerMessage {
@@ -440,7 +448,9 @@ export function newThinkingMessage(
 		: "";
 	// The confidence buttons (owner, 2026-10-28): how sure the learner is of what they just wrote, or that they pressed
 	// "I don't know" and claim nothing.
-	const markLine = mark?.dontKnow
+	const markLine = mark?.surrender
+		? `\n\n${SURRENDER_LINE}`
+		: mark?.dontKnow
 		? "\n\n[The learner pressed *I don't know*: no answer is claimed here.]"
 		: mark?.confidence !== undefined
 			? `\n\n[Confidence: ${mark.confidence}% — how sure the learner says they are of this answer.]`
@@ -449,6 +459,7 @@ export function newThinkingMessage(
 	if (sketch) details.sketch = sketch;
 	if (mark?.confidence !== undefined) details.confidence = mark.confidence;
 	if (mark?.dontKnow) details.dontKnow = true;
+	if (mark?.surrender) details.surrender = true;
 	if (images?.length) details.images = images.map(image => ({ ...image }));
 	return {
 		id: newMessageId(),
@@ -499,6 +510,20 @@ export function newPracticeHintMarker(problemCallId: string, n: number, size: Hi
  *  The model reads `content`; the transcript never shows it. */
 export function newCheckNudgeMarker(): LhMarkerMessage {
 	return { id: newMessageId(), role: "custom", customType: "check-nudge", content: CHECK_NUDGE_TEXT, display: false, details: {}, timestamp: Date.now() };
+}
+
+/** WP11: a change to the class's teaching notes, for a session that is already open (core/class-notes.ts
+ *  classNotesUpdate): the model reads `content`; the transcript never shows it; `details.state` is what the session
+ *  knows once it has read it. */
+export function newClassNotesUpdateMarker(content: string, state: unknown): LhMarkerMessage {
+	return { id: newMessageId(), role: "custom", customType: "class-notes-update", content, display: false, details: { state }, timestamp: Date.now() };
+}
+
+/** WP11: the learner's Feedback from a session (core/class-notes.ts teachingFeedbackText): a learner input the tutor
+ *  answers in one line. `details` carries the words, the scope and, when it was saved to the class, the change its card
+ *  shows with Undo (agent/tools/class-facts.ts ClassChange). */
+export function newTeachingFeedbackMarker(content: string, details: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; requestId?: string }): LhMarkerMessage {
+	return { id: newMessageId(), role: "custom", customType: "teaching-feedback", content, display: true, details, timestamp: Date.now() };
 }
 
 /** Continue after a reply that was cut off after visible text. A cut-off with no visible text gets no marker: its
@@ -1325,8 +1350,8 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
-		if (["practice-thinking", "plugin-problem-submission", "practice-next", "sketch-dispute", "lesson-finished", "reply-recovery"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "practice-hint", "check-nudge"].includes(message.customType) ? "neutral" : "unrecognizable";
+		if (["practice-thinking", "plugin-problem-submission", "practice-next", "sketch-dispute", "lesson-finished", "reply-recovery", "teaching-feedback"].includes(message.customType)) return "learner";
+		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "practice-hint", "check-nudge", "class-notes-update"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);
@@ -1377,7 +1402,7 @@ export function reconstructRequestCause(messages: readonly LhMessage[]): Reconst
 
 /** Learner inputs stored as markers (nativeInputCause's "learner" customs: a practice submission, Next, a dispute,
  *  Finish, Continue): each is owed a tutor reply until one follows. */
-const LEARNER_INPUT_MARKERS: ReadonlySet<string> = new Set(["practice-thinking", "plugin-problem-submission", "practice-next", "sketch-dispute", "lesson-finished", "reply-recovery"]);
+const LEARNER_INPUT_MARKERS: ReadonlySet<string> = new Set(["practice-thinking", "plugin-problem-submission", "practice-next", "sketch-dispute", "lesson-finished", "reply-recovery", "teaching-feedback"]);
 
 /** Fork (follow-ups 1, findings 2 and 3, concern 1): does the record end on something the tutor still owes a reply to?
  *  A learner message, a learner input stored as a marker, or tool results the continuation fold says are owed (an
@@ -1387,7 +1412,10 @@ const LEARNER_INPUT_MARKERS: ReadonlySet<string> = new Set(["practice-thinking",
  *  client's lost-turn recovery and the server's `continue` guard share, so the two cannot disagree. */
 export function owesTutorReply(record: readonly LhMessage[]): boolean {
 	let end = record.length;
-	while (end > 0 && (isSideQuestionMarker(record[end - 1]) || (record[end - 1]!.role === "custom" && (record[end - 1] as LhMarkerMessage).customType === "compaction"))) end--;
+	// WP11 review 1, finding 3: a class-notes update rides AFTER the learner's input (or an answer's result), so it never
+	// decides whether that input is owed a reply
+	const trailing = (m: LhMessage) => isSideQuestionMarker(m) || (m.role === "custom" && ((m as LhMarkerMessage).customType === "compaction" || (m as LhMarkerMessage).customType === "class-notes-update"));
+	while (end > 0 && trailing(record[end - 1]!)) end--;
 	const messages = end === record.length ? record : record.slice(0, end);
 	const last = messages.at(-1);
 	if (!last) return false;

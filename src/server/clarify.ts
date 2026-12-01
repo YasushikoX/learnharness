@@ -28,6 +28,7 @@ import { providerKeyPresent } from "./keys.ts";
 import { sketchImagesFor } from "./sketches.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
+import { classNotesUpdateFor, heldFeedbackOf } from "./class-notes.ts";
 
 /**
  * The clarification call (owner design, 2026-11-01; margin threads 2026-11-02): the learner marks a passage of the
@@ -212,8 +213,23 @@ export async function tutorSideCall(
 	const pending = pendingQuestionOf(record.messages);
 	// An open practice problem is a question waiting for its learner as well: its solution is never revealed (owner, 2026-11-06).
 	const waiting = pending !== null || activeProblemOf(record.messages) !== null;
-	const prompt = buildPrompt({ record, pending, waiting });
-	if (prompt instanceof Response) return prompt;
+	const built = buildPrompt({ record, pending, waiting });
+	if (built instanceof Response) return built;
+	// WP11 review 1, finding 9: a class-notes change the session has not been told yet (a note edited in Short question
+	// while this problem waited) reaches this call too, inside its one prompt; nothing is saved, so the next main turn
+	// still delivers it as usual
+	// (and Feedback held over an open question, finding 8: the learner said it before asking for this hint)
+	let pendingNotes: string | null = null;
+	try {
+		const held = heldFeedbackOf(record).filter((m) => !record!.messages.some((x) => x.id === m.id));
+		const update = classNotesUpdateFor(chatId, [...record.messages, ...held]);
+		const heldLine = (m: { details?: unknown }) => `[Feedback the learner gave on how this class is taught, before asking for this: ${JSON.stringify(String((m.details as { text?: unknown } | null)?.text ?? ""))}. Follow it in this reply; do not answer it here.]`;
+		const parts = [...held.map(heldLine), ...(update && update.role === "custom" ? [(update as { content: string }).content] : [])];
+		pendingNotes = parts.length > 0 ? parts.join("\n\n") : null;
+	} catch (error) {
+		console.error(`[chat ${chatId}] class notes update not read for the side call:`, error);
+	}
+	const prompt = pendingNotes ? `${pendingNotes}\n\n${built}` : built;
 
 	let engine: PiEngine;
 	try {
@@ -232,6 +248,8 @@ export async function tutorSideCall(
 		difficulty: resolveDifficulty(record.settings),
 		materials: materialsForTurn(chatId),
 		...(course ? { course: { section: course.section } } : {}),
+		// WP11: the class's teaching notes reach the Hint and clarification calls too (their later changes ride the history)
+		...(record.settings?.classNotes ? { classNotes: record.settings.classNotes } : {}),
 	});
 
 	const steps: CallUsage[] = [];

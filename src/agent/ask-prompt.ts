@@ -34,6 +34,8 @@ export const ASK_FRAGMENT_CONDITIONS: Readonly<Record<string, (c: AskPromptCapab
 	"ask/41-self-reports.md": (c) => c.tools.includes("record_self_report"),
 	// WP9: lectures, the class position, weights, the class's settings, and "where you stand"
 	"ask/42-class-page.md": (c) => c.tools.includes("class_update"),
+	// WP11: how the class is taught and what is taught
+	"ask/43-teaching.md": (c) => c.tools.includes("class_note_save"),
 };
 
 /** The fixed wording of the grounding rules, per course language (every language the fork supports). */
@@ -100,11 +102,14 @@ export function askSystemPrompt(opts: {
 	now?: number;
 	/** The learner's time zone for that day; absent = the machine's. */
 	timeZone?: string;
+	/** WP11: the class's frozen `<class-notes>` block (how the learner wants the class taught); absent adds nothing. */
+	classNotes?: string;
 }): string {
 	return [
 		askInstructions(opts.caps, opts.switches),
 		opts.materials?.section,
 		opts.course?.section,
+		opts.classNotes,
 		askSourcesLine(opts.caps),
 		askTodayLine(opts.caps, opts.now ?? Date.now(), opts.timeZone),
 		askLanguageSection(opts.language ?? DEFAULT_LESSON_LANGUAGE),
