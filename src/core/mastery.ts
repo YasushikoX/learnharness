@@ -98,6 +98,9 @@ export interface SkillEvent {
 	/** Class redesign phase 1 (core/depth.ts): the depth the item was asked at. Evidence never certifies a depth
 	 *  above its own. Absent on older evidence: read it with legacyEventDepth. */
 	depth?: Depth;
+	/** CR1 review fix 5: a lesson finished with no answered final problem (its gate's refusals ran out). It still makes
+	 *  the skill learned, but it is no clean evidence of a depth (`depthShown`). */
+	noFinal?: true;
 }
 
 /** A learned skill's FSRS memory state. A skill without evidence has none. */
@@ -243,8 +246,12 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 			const grade = graded.get(skillId) ?? (graderRan ? ("hard" as const) : undefined);
 			// class redesign phase 1: the lesson's depth: the one finish_lesson stamped when it ran (a depth the learner
 			// changed mid-session included), else the link's frozen at its start, else (absent) legacy, read as derive
+			// (agent/lesson-grade.ts puts the depth the answered final problem was POSED at there: CR1 review fix 4)
 			const depth = stampedDepthOf(details, skillId) ?? link.depths?.[skillId];
-			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}) };
+			// CR1 review fix 5: a finish with no answered final problem (the gate's refusals ran out) still finishes the
+			// lesson, but is no clean evidence of any depth
+			const noFinal = (details as { noFinal?: unknown } | null | undefined)?.noFinal === true;
+			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}), ...(noFinal ? { noFinal: true as const } : {}) };
 		});
 		// The lesson's recall openers (owner, 2026-11-13): a graded question on an earlier skill is a review of that skill.
 		const openers = (details as { openers?: unknown } | null | undefined)?.openers;
@@ -324,6 +331,7 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 	let active: string[] | null = null;
 	// class redesign phase 1: the depth the active problem was posed at (its own `depth`, else the link's per skill)
 	let posedAt: Depth | undefined;
+	let posedArgs: unknown;
 	let posedDetails: unknown;
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
@@ -340,6 +348,7 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 				const skills = args?.skills;
 				active = Array.isArray(skills) ? skills.filter((s): s is string => typeof s === "string") : [];
 				posedAt = isDepth(args?.depth) ? args.depth : undefined;
+				posedArgs = args;
 				posedDetails = detailsOf.get(block.id);
 			} else if (block.name === PRACTICE_CONCLUDE_TOOL) {
 				const args = block.arguments as { outcome?: unknown; grades?: unknown } | undefined;
@@ -353,8 +362,9 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 					const graderRan = !!details && typeof details === "object" && Array.isArray((details as { grades?: unknown }).grades);
 					for (const skillId of new Set(active)) {
 						const grade = graded.get(skillId) ?? (graderRan && outcome === "solved" ? "hard" : undefined);
-						// the depth stamped when the problem was posed, else its own `depth`, else the link's, else legacy
-						const depth = stampedDepthOf(posedDetails, skillId) ?? posedAt ?? link.depths?.[skillId];
+						// the depth stamped per skill when the problem was posed, else its own per-skill `depths`, else its shared
+						// `depth`, else the link's, else legacy (CR1 review fix 3: a mixed problem's skills each at their own)
+						const depth = stampedDepthOf(posedDetails, skillId) ?? stampedDepthOf(posedArgs, skillId) ?? posedAt ?? link.depths?.[skillId];
 						events.push({ skillId, at: assistant.timestamp, outcome: outcome as ProblemOutcome, ...(grade ? { grade } : {}), placement: link.mode === "placement", ...(isDepth(depth) ? { depth } : {}) });
 					}
 				}
@@ -390,8 +400,8 @@ export function eventDepth(e: Pick<SkillEvent, "depth" | "outcome">): Depth {
 const CLEAN_OUTCOMES: ReadonlySet<SkillOutcome> = new Set<SkillOutcome>(["solved", "finished", "placementKnown"]);
 
 /** Is this a clean, unaided answer: a clean outcome rated good or easy (the grader's grade, else the outcome's default)? */
-export function isCleanEvidence(e: Pick<SkillEvent, "outcome" | "grade">): boolean {
-	if (!CLEAN_OUTCOMES.has(e.outcome)) return false;
+export function isCleanEvidence(e: Pick<SkillEvent, "outcome" | "grade" | "noFinal">): boolean {
+	if (!CLEAN_OUTCOMES.has(e.outcome) || e.noFinal === true) return false;
 	const grade = e.grade ?? defaultGrade(e.outcome);
 	return grade === "good" || grade === "easy";
 }

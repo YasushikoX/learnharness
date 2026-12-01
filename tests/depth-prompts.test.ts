@@ -162,16 +162,16 @@ describe("practice, review and check by depth and format", () => {
 		assert.match(text, /- \[sk_b\] SK_B: Derive \(from the class's exams\)/);
 		assert.ok(text.includes(PRACTICE_DEPTH_RULES.recall) && text.includes(PRACTICE_DEPTH_RULES.derive));
 		assert.ok(!text.includes(PRACTICE_DEPTH_RULES.apply) && !text.includes(PRACTICE_DEPTH_RULES.recognize));
-		assert.match(text, /Pass `depth` on EVERY `problem` call/);
+		assert.match(text, /on EVERY `problem` call the depth it asks each tagged skill at: one skill, `depth`[\s\S]*several skills, `depths` with each skill's id/);
 		assert.match(text, /lean deeper: pose at the deeper of two plausible depths/);
 	});
 
 	it("the format follows the conditions: mostly open response when the exam is; mostly MC only when the exam is", () => {
 		const open = coursePromptSection("review", "Calc", [sk("sk_a")], false, [], [], undefined, { conditions: COND });
 		assert.match(open, /QUESTION FORMAT: ask like the class's exams do\. Its exams are about 90% open response, 10% multiple choice/);
-		assert.match(open, /Pose mainly open-response problems[\s\S]*never the main diet/);
+		assert.match(open, /about 90% open-response problems written out the way the exam writes them, about 10% multiple-choice items/);
 		const mc = coursePromptSection("practice", "Calc", [sk("sk_a")], false, [], [], undefined, { conditions: { ...COND, format: { open: 0.2, mc: 0.8 } } });
-		assert.match(mc, /Pose mostly multiple-choice items built the way the exam's are/);
+		assert.match(mc, /about 80% multiple-choice items built the way the exam's are[\s\S]*about 20% open-response problems/);
 		const none = coursePromptSection("check", "Calc", [sk("sk_a")]);
 		assert.match(none, /about 85% open response, 15% multiple choice \(no exam format known yet: the default\)/);
 		assert.match(none, /Pose mainly open-response problems/);
@@ -217,7 +217,7 @@ describe("the pieces", () => {
 		assert.equal(formatMixText({ open: 0.7, mc: 0.7 }), "about 50% open response, 50% multiple choice");
 		const lines = conditionsBlock("practice", { ...COND, format: { open: 20, mc: 80 } }).join("\n");
 		assert.match(lines, /about 20% open response, 80% multiple choice/);
-		assert.match(lines, /Pose mostly multiple-choice items/);
+		assert.match(lines, /about 80% multiple-choice items/);
 	});
 
 	it("sourcesText with nothing says to search", () => {

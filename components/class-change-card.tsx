@@ -36,7 +36,7 @@ export type ClassChangeData =
 	// WP11 review 1, finding 11: a skill-map re-draft with the learner's words (Undo cancels it or restores the earlier proposal)
 	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: { createdAt: string } | null }
 	// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
-	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, DepthEntry | null>; after: Record<string, DepthEntry | null>; names: Record<string, string> }
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, DepthEntry | null>; after: Record<string, DepthEntry | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true }
 	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
 
 type DepthEntry = { depth: Depth; source: "estimated" | "exams" | "learner"; reason?: string };
@@ -116,15 +116,21 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 	}
 	if (change.kind === "depth") {
 		const entries = Object.entries(change.after);
-		const word = (e: DepthEntry | null) => (e ? DEPTH_LABELS[e.depth] : "Back to the exams");
+		const word = (e: DepthEntry | null) => (!e ? "Back to the exams" : e.source === "learner" ? DEPTH_LABELS[e.depth] : `Back to the exams: ${DEPTH_LABELS[e.depth]}`);
 		const wasWord = (e: DepthEntry | null | undefined) => (e ? DEPTH_LABELS[e.depth] : null);
+		// CR1 review fix 10: the skills the change put on the assessment, which did not cover them
+		const added = change.addedToScope ?? [];
+		const scopeLine = added.length > 0 ? [`Added to ${change.assessmentTitle ?? "the assessment"}'s skills: ${added.map((id) => change.names[id] ?? id).join(", ")}${change.scopeWasUnmapped ? " (it listed none before)" : ""}`] : [];
 		return {
 			eyebrow: change.assessmentTitle ? `Depth · ${change.assessmentTitle}` : "Depth",
 			title: entries.map(([id]) => change.names[id] ?? id).join(", "),
-			lines: entries.map(([id, e]) => {
-				const was = wasWord(change.before[id]);
-				return `${change.names[id] ?? id}: ${word(e)}${was && (!e || e.depth !== change.before[id]!.depth) ? ` (was ${was})` : ""}`;
-			}),
+			lines: [
+				...entries.map(([id, e]) => {
+					const was = wasWord(change.before[id]);
+					return `${change.names[id] ?? id}: ${word(e)}${was && (!e || e.depth !== change.before[id]!.depth) ? ` (was ${was})` : ""}`;
+				}),
+				...scopeLine,
+			],
 		};
 	}
 	if (change.kind === "conditions") {

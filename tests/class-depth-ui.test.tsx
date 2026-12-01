@@ -133,11 +133,12 @@ describe("depth edits: the pure rules", () => {
 		assert.deepEqual(DD.sanitizeSkillDepths([1, 2]), {});
 	});
 
-	it("a learner edit writes source learner with a fresh stamp; null takes the entry off; other entries stay", () => {
+	it("a learner edit writes source learner with a fresh stamp (the job's result kept under it); null takes only a learner entry off; other entries stay", () => {
 		const held: SkillDepths = { a: { depth: "recall", source: "exams", updatedAt: T0 }, b: { depth: "apply", source: "estimated", updatedAt: T0 } };
 		const next = DD.editSkillDepths(held, { a: "derive", b: null, c: "recognize" }, "2026-12-01T00:00:00.000Z", "the prof said so");
 		assert.deepEqual(next, {
-			a: { depth: "derive", source: "learner", reason: "the prof said so", updatedAt: "2026-12-01T00:00:00.000Z" },
+			a: { depth: "derive", source: "learner", reason: "the prof said so", updatedAt: "2026-12-01T00:00:00.000Z", exams: { depth: "recall", source: "exams", updatedAt: T0 } },
+			b: { depth: "apply", source: "estimated", updatedAt: T0 },
 			c: { depth: "recognize", source: "learner", reason: "the prof said so", updatedAt: "2026-12-01T00:00:00.000Z" },
 		});
 	});
@@ -211,22 +212,24 @@ describe("PUT /api/courses/[id]/skill-depths", () => {
 		courseStore.updateCourse(courseId, { skillDepths: { [a]: { depth: "recall", source: "exams", reason: "Exam 2024 asks to state it", updatedAt: T0 } } });
 		const res = await put(courseId, { edits: { [a]: "derive", [c]: "recognize" }, reason: "the prof said" });
 		assert.equal(res.status, 200);
-		const { change } = (await res.json()) as { change: { before: Record<string, unknown>; after: Record<string, { depth: string; source: string }> } };
+		const { change, changeId } = (await res.json()) as { change: { before: Record<string, unknown>; after: Record<string, { depth: string; source: string }> }; changeId: string };
+		assert.match(changeId, /^dc_/);
 		const held = getCourse(courseId).skillDepths!;
 		assert.deepEqual([held[a]!.depth, held[a]!.source, held[c]!.depth, held[c]!.source], ["derive", "learner", "recognize", "learner"]);
 		assert.equal(change.before[c], null);
 		assert.equal((change.before[a] as { source: string }).source, "exams");
-		// Undo
-		const back = await put(courseId, { restore: change });
+		// Undo, by the id the server stored the change under (CR1 review fix 6): never a before-state from the client
+		assert.equal((await put(courseId, { restore: change })).status, 400, "a change object is not accepted");
+		const back = await put(courseId, { restore: changeId });
 		assert.equal(back.status, 200);
 		const now = getCourse(courseId).skillDepths!;
 		assert.deepEqual(now[a], { depth: "recall", source: "exams", reason: "Exam 2024 asks to state it", updatedAt: T0 });
 		assert.equal(now[c], undefined);
-		// the change no longer holds: a second Undo, or an Undo after another edit, is refused
-		assert.equal((await put(courseId, { restore: change })).status, 409);
-		const second = (await (await put(courseId, { edits: { [a]: "apply" } })).json()) as { change: unknown };
+		// the change is used up: a second Undo finds nothing; an Undo after another edit is refused
+		assert.equal((await put(courseId, { restore: changeId })).status, 404);
+		const second = (await (await put(courseId, { edits: { [a]: "apply" } })).json()) as { changeId: string };
 		await put(courseId, { edits: { [a]: "derive" } });
-		assert.equal((await put(courseId, { restore: second.change })).status, 409, "the class holds something else now");
+		assert.equal((await put(courseId, { restore: second.changeId })).status, 409, "the class holds something else now");
 		assert.equal(getCourse(courseId).skillDepths![a]!.depth, "derive");
 	});
 
@@ -244,13 +247,13 @@ describe("PUT /api/courses/[id]/skill-depths", () => {
 		await put(courseId, { edits: { [a]: "derive" } });
 		const res = await put(courseId, { edits: { [a]: "recognize" }, assessmentId: q.id });
 		assert.equal(res.status, 200);
-		const { change } = (await res.json()) as { change: unknown };
+		const { changeId } = (await res.json()) as { changeId: string };
 		const stored = assessments.upcomingView(getCourse(courseId), NOW).items.find((i) => i.id === q.id)!;
 		assert.deepEqual([stored.skillDepths![a]!.depth, stored.skillDepths![a]!.source], ["recognize", "learner"]);
 		assert.equal(getCourse(courseId).skillDepths![a]!.depth, "derive");
-		assert.equal((await put(courseId, { restore: change })).status, 200);
+		assert.equal((await put(courseId, { restore: changeId })).status, 200);
 		const after = assessments.upcomingView(getCourse(courseId), NOW).items.find((i) => i.id === q.id)!;
-		assert.equal(after.skillDepths, undefined);
+		assert.deepEqual(after.skillDepths, {}, "an explicit clear (it outlives an older build's copy in a sync)");
 		assert.equal(getCourse(courseId).skillDepths![a]!.depth, "derive");
 		assert.equal((await put(courseId, { edits: { [a]: "recall" }, assessmentId: "as_nope" })).status, 404);
 	});
@@ -262,7 +265,8 @@ describe("PUT /api/courses/[id]/skill-depths", () => {
 		assert.equal((await put(courseId, { edits: {} })).status, 400);
 		assert.equal((await put(courseId, { edits: [a] })).status, 400);
 		assert.equal((await put(courseId, { edits: { [a]: "apply" }, assessmentId: 4 })).status, 400);
-		assert.equal((await put(courseId, { restore: "x" })).status, 400);
+		assert.equal((await put(courseId, { restore: "x" })).status, 404, "an unknown change id");
+		assert.equal((await put(courseId, { restore: { before: { [a]: null }, after: { [a]: null } } })).status, 400, "a client-made change is refused");
 		assert.equal((await put("course_nope", { edits: { [a]: "apply" } })).status, 404, "an unknown class");
 		assert.equal(getCourse(courseId).skillDepths, undefined);
 	});
@@ -295,11 +299,11 @@ describe("assessment conditions through the page's own edit", () => {
 	it("the form sends conditions only once one was touched; \"keep\" leaves a stored estimate's mix alone", () => {
 		const est: ExamConditions = { aids: ["calculator"], minutes: 45, format: { open: 0.7, mc: 0.3 }, source: "estimated", updatedAt: T0 };
 		const form = condFormOf(est);
-		assert.deepEqual([form.format, form.aids, form.minutes, form.showWork], ["keep", "calculator", "45", false]);
+		assert.deepEqual([form.format, form.aids, form.minutes, form.showWork], ["keep", "calculator", "45", ""]);
 		assert.equal(form.keepText, "70% open");
 		const base = { kind: "quiz" as const, title: "Quiz", date: "", topics: "", skillIds: [], allSkills: false };
-		assert.equal("conditions" in bodyOf({ ...base, cond: form, condTouched: false }), false);
-		assert.deepEqual(bodyOf({ ...base, cond: { ...form, minutes: "60" }, condTouched: true }).conditions, { aids: ["calculator"], givenFormulas: null, minutes: 60, showWork: null });
+		assert.equal("conditions" in bodyOf({ ...base, cond: form, condBase: form, condTouched: false }), false);
+		assert.deepEqual(bodyOf({ ...base, cond: { ...form, minutes: "60" }, condBase: form, condTouched: true }).conditions, { minutes: 60 }, "only the field changed (CR1 review fix 14)");
 		assert.equal("format" in condBodyOf({ ...form, minutes: "60" }), false, "keep: the format is not sent");
 		const sent = (f: typeof form) => condBodyOf(f) as { format?: unknown };
 		assert.deepEqual(sent({ ...form, format: "mc" }).format, { open: 0, mc: 1 });
@@ -376,10 +380,15 @@ describe("Short question: skill_depth_set and assessment_conditions_set", () => 
 		assert.equal(getCourse(courseId).skillDepths, undefined);
 		const stored = assessments.upcomingView(getCourse(courseId), NOW).items.find((i) => i.id === q.id)!;
 		assert.equal(stored.skillDepths![a]!.depth, "recognize");
+		// CR1 review fix 10: the quiz's scope was not mapped: the skill is put on it in the same change, and the card says so
+		assert.deepEqual(stored.skillIds, [a]);
 		const change = (toolResult(chatId, "q1").details as { change: Parameters<typeof classChangeLines>[0] }).change;
 		assert.deepEqual([classChangeLines(change).eyebrow], ["Depth · Quiz 3"]);
+		assert.deepEqual(classChangeLines(change).lines, ["Bones: Recognize", "Added to Quiz 3's skills: Bones (it listed none before)"]);
+		assert.match(toolResult(chatId, "q1").content!.map((c) => c.text).join(""), /Added Bones to Quiz 3's skills/);
 		assert.equal((await undo(chatId, "q1")).status, 200);
-		assert.equal(assessments.upcomingView(getCourse(courseId), NOW).items.find((i) => i.id === q.id)!.skillDepths, undefined);
+		const undone = assessments.upcomingView(getCourse(courseId), NOW).items.find((i) => i.id === q.id)!;
+		assert.deepEqual([undone.skillDepths, undone.skillIds], [{}, []], "Undo takes the depth and the scope addition off");
 		await runTurn(chatId, "x", oneCall("skill_depth_set", { skillIds: ["sk_nope"], depth: "apply" }, "bad1"));
 		assert.equal(toolResult(chatId, "bad1").isError, true);
 		await runTurn(chatId, "x", oneCall("skill_depth_set", { skillIds: [a], depth: "apply", assessmentId: "as_nope" }, "bad2"));

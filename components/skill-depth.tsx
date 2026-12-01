@@ -16,7 +16,8 @@ import { cn } from "@/lib/utils";
 
 const GHOST = buttonVariants({ variant: "ghost", size: "sm" });
 
-/** What a PUT of depths returns and Undo needs (server/class-depth.ts DepthChangeRecord). */
+/** What a PUT of depths returns (server/class-depth.ts DepthChangeRecord); Undo names the change by `changeId` (the
+ *  server reverts what it stored, never a before-state from here). */
 export type DepthChange = { assessmentId?: string; before: Record<string, unknown>; after: Record<string, unknown> };
 
 export interface SkillDepthApi {
@@ -93,7 +94,7 @@ export function DepthEditor({ skill }: { skill: Pick<CourseSkillView, "id" | "na
 
 /** The page's state for depth edits: the API calls and the last change to undo. */
 export function useSkillDepthEdits(courseId: string, onChanged: () => void, onError: (message: string) => void) {
-	const [last, setLast] = useState<{ change: DepthChange; label: string } | null>(null);
+	const [last, setLast] = useState<{ changeId: string; label: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const send = useCallback(
 		async (body: Record<string, unknown>): Promise<Response | null> => {
@@ -117,14 +118,17 @@ export function useSkillDepthEdits(courseId: string, onChanged: () => void, onEr
 	const set = useCallback(
 		async (skillId: string, depth: Depth | null, label: string) => {
 			const res = await send({ edits: { [skillId]: depth } });
-			if (res) setLast({ change: ((await res.json()) as { change: DepthChange }).change, label });
+			if (res) {
+				const { changeId } = (await res.json()) as { change: DepthChange; changeId?: string };
+				setLast(typeof changeId === "string" ? { changeId, label } : null);
+			}
 			onChanged();
 		},
 		[send, onChanged],
 	);
 	const undo = useCallback(async () => {
 		if (!last) return;
-		const res = await send({ restore: last.change });
+		const res = await send({ restore: last.changeId });
 		if (res) setLast(null);
 		onChanged();
 	}, [last, send, onChanged]);

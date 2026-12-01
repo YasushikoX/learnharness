@@ -26,6 +26,18 @@ export interface SkillDepth {
 	reason?: string;
 	/** ISO; the sync merge keeps the later entry per skill id (three-way, learner beats job). */
 	updatedAt: string;
+	/** On a LEARNER entry only: the job's result it overrides (the exams' or an estimate), kept so "Let the exams decide"
+	 *  falls back to it without a new model run. A job run refreshes it; it never decides the depth while the learner's
+	 *  entry stands. */
+	exams?: JobSkillDepth;
+}
+
+/** A job's depth for one skill (the exam weigher's): what a learner entry keeps under itself. */
+export interface JobSkillDepth {
+	depth: Depth;
+	source: Exclude<DepthSource, "learner">;
+	reason?: string;
+	updatedAt: string;
 }
 
 /** skillId → depth, for one class (CourseRecord.skillDepths) or one assessment (Assessment.skillDepths). */
@@ -39,6 +51,8 @@ export interface FormatMix {
 	mc: number;
 	/** Anything else (labeling a diagram, fill-in tables, …). */
 	other?: number;
+	/** What the "other" items are on the exam, in a few words ("labeling a diagram"), when the files show it. */
+	otherKinds?: string;
 }
 
 /** How an assessment is sat (Assessment.conditions), or the class-wide default (CourseRecord.examConditions). */
@@ -93,6 +107,46 @@ export function resolveDepth(
 	const c = course.skillDepths?.[skillId];
 	if (c) return { depth: c.depth, source: c.source, from: "class", ...(c.reason ? { reason: c.reason } : {}) };
 	return { depth: defaultDepth(course.material), source: "estimated", from: "default" };
+}
+
+/** The condition fields resolved one by one. */
+export const CONDITION_FIELDS = ["aids", "givenFormulas", "minutes", "showWork", "format"] as const;
+export type ConditionField = (typeof CONDITION_FIELDS)[number];
+
+/** Conditions resolved per field, with where each field came from. */
+export interface ResolvedConditions extends ExamConditions {
+	/** The source of each field that is set. */
+	fieldSources: Partial<Record<ConditionField, DepthSource>>;
+}
+
+const SOURCE_RANK: Record<DepthSource, number> = { learner: 0, exams: 1, estimated: 2 };
+
+/**
+ * The conditions a session sits under, resolved PER FIELD (CR1 review fix 7): the learner's own beats the exams', which
+ * beat an estimate, whatever the level; at one source the assessment's beats the class's. So:
+ * learner (assessment) > learner (class) > exams (assessment) > exams (class) > estimated (assessment) > estimated
+ * (class). A class-wide learner "all our exams are free response" wins over an assessment's estimated or exam-read
+ * format; a field neither level sets stays unset (the session then uses the default). Undefined when nothing is set.
+ * Pure: the inputs are read already (sanitizeExamConditions).
+ */
+export function resolveConditions(classLevel: ExamConditions | null | undefined, assessmentLevel: ExamConditions | null | undefined): ResolvedConditions | undefined {
+	const layers = [
+		...(assessmentLevel ? [{ c: assessmentLevel, level: 0 }] : []),
+		...(classLevel ? [{ c: classLevel, level: 1 }] : []),
+	].sort((a, b) => SOURCE_RANK[a.c.source] - SOURCE_RANK[b.c.source] || a.level - b.level);
+	if (layers.length === 0) return undefined;
+	const out: Partial<ExamConditions> = {};
+	const fieldSources: Partial<Record<ConditionField, DepthSource>> = {};
+	for (const field of CONDITION_FIELDS) {
+		const from = layers.find((l) => l.c[field] !== undefined);
+		if (!from) continue;
+		(out as Record<string, unknown>)[field] = from.c[field];
+		fieldSources[field] = from.c.source;
+	}
+	// the strongest layer that gave anything names the whole; with no field set at all, the strongest layer
+	const lead = layers.find((l) => CONDITION_FIELDS.some((f) => l.c[f] !== undefined)) ?? layers[0]!;
+	const updatedAt = layers.map((l) => l.c.updatedAt).sort().at(-1)!;
+	return { ...out, source: lead.c.source, ...(lead.c.reason ? { reason: lead.c.reason } : {}), updatedAt, fieldSources };
 }
 
 /** Depth of legacy evidence without a `depth` tag (SkillEvent.depth absent). */

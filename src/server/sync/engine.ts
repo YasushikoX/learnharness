@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { mergeFile, type Side } from "../../core/sync-merge.ts";
+import { mergeFile, restoreCourseOverlayOnPull, type Side } from "../../core/sync-merge.ts";
 import { computeSyncPlan, ownedByApp, type SyncAction, type SyncScopeOptions } from "../../core/sync-plan.ts";
 import { GitHubError, type PushChange, type RemoteRepo, type RepoHead } from "./github.ts";
 import { applyProjection, gitBlobSha, projectionOf, readManifest, readSyncedFile, scanLocal, writeManifest } from "./local.ts";
@@ -96,6 +96,9 @@ function removeFile(dataDir: string, rel: string): void {
 }
 
 const text = (b: Uint8Array): string => Buffer.from(b).toString("utf8");
+
+/** A class's record (courses/<id>.json). */
+const COURSE_FILE = /^courses\/[^/]+\.json$/;
 
 /** Does applying this action rewrite or remove the file on this device? */
 function writesLocal(action: SyncAction): boolean {
@@ -256,6 +259,19 @@ async function round(deps: SyncDeps): Promise<SyncReport> {
 			case "pull": {
 				const bytes = remoteBytes[remoteShas[rel] as string];
 				if (!bytes) return skip(rel, "the repo's copy could not be read");
+				// CR1 review fix 1: a course file an older build wrote lacks the assessments' depth and conditions; this
+				// device's copy (the last synced one) fills them back in, and the repaired file is pushed so the repo and
+				// the next base agree with what this device now holds
+				const repaired = local && COURSE_FILE.test(rel) ? restoreCourseOverlayOnPull(text(local), text(bytes)) : null;
+				if (repaired !== null) {
+					const fixed = Buffer.from(repaired, "utf8");
+					writeLocal(rel, fixed);
+					changes.push({ path: rel, content: fixed });
+					report.pulled.push(rel);
+					report.notes.push(`${rel}: kept the assessments' depth and exam conditions an older build's copy left out`);
+					next[rel] = gitBlobSha(fixed);
+					return;
+				}
 				writeLocal(rel, bytes);
 				report.pulled.push(rel);
 				next[rel] = remoteShas[rel];

@@ -21,7 +21,7 @@ const renderToStaticMarkup = (node: React.ReactElement) => renderBare(<Interacti
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-learn-skill-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
-const { ConcludeCard, PracticeLaterNote, conclusionOffers, learnableSkillIds } = await import("../components/practice-cards.tsx");
+const { ConcludeCard, practiceAgainNote, conclusionOffers, learnableSkillIds } = await import("../components/practice-cards.tsx");
 const { ChatActionsContext } = await import("../components/chat.tsx");
 const { courseStore } = await import("../src/store/courses.ts");
 const { chatStore } = await import("../src/store/chats.ts");
@@ -194,10 +194,8 @@ describe("conclusionOffers (class redesign phase 1)", () => {
 		assert.deepEqual(learn.map((t) => t.id), ["sk_a", "sk_d", "sk_u", "sk_x"]);
 	});
 
-	it("the note names the skill and offers no Learn button", () => {
-		const html = renderToStaticMarkup(<PracticeLaterNote skills={[{ id: "sk_r", name: "Definition of a limit" }]} />);
-		assert.match(html, /data-testid="practice-later-sk_r"/);
-		assert.match(html, /Practice Definition of a limit again later/);
-		assert.doesNotMatch(html, /learn-skill-|Learn /);
+	it("the note promises Review only when the skill has a review state (CR1 review fix 13)", () => {
+		assert.equal(practiceAgainNote({ name: "Definition of a limit", reviewed: true }), "Definition of a limit also comes back soon in Review.");
+		assert.doesNotMatch(practiceAgainNote({ name: "Definition of a limit" }), /Review/, "a first-ever miss creates no review state");
 	});
 });

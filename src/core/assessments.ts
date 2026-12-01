@@ -385,9 +385,9 @@ export const KIND_LABELS: Record<AssessmentKind, string> = { quiz: "Quiz", exam:
 
 /** The teacher's line about the next assessment (core/pace.ts paceSection): the old exam date reads exactly as it always
  *  did ("14 Dec 2026, 30 days left"); a named one adds its title and topics. Undefined when none is upcoming. */
-export function assessmentWhen(a: (Assessment & { date: string }) | undefined, now: number): string | undefined {
+export function assessmentWhen(a: (Assessment & { date: string }) | undefined, now: number, timeZone?: string): string | undefined {
 	if (!a) return undefined;
-	const days = daysUntil(a.date, now);
+	const days = daysUntil(a.date, now, timeZone);
 	if (days < 0) return undefined;
 	const left = days === 0 ? "today" : days === 1 ? "tomorrow" : `${days} days left`;
 	const when = `${examDateLabel(a.date)}, ${left}`;

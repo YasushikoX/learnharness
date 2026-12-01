@@ -75,12 +75,17 @@ describe("the depth overlay read and written (core/depth-data.ts)", () => {
 	it("a job never overwrites a learner entry; the learner's edit and its removal", () => {
 		const held = { sk_a: sd("derive", "learner"), sk_b: sd("recall", "estimated") };
 		const job = D.withJobDepths(held, { sk_a: { depth: "recognize" }, sk_b: { depth: "apply", reason: "Exam 2024 task 3" }, sk_c: { depth: "recall" } }, "exams", T2);
-		assert.deepEqual(job.sk_a, held.sk_a, "the learner's derive stands");
+		assert.deepEqual(job.sk_a, { ...held.sk_a, exams: sd("recognize", "exams", T2) }, "the learner's derive stands; the exams' result is kept under it (CR1 review fix 8)");
 		assert.deepEqual(job.sk_b, sd("apply", "exams", T2, "Exam 2024 task 3"));
 		assert.equal(job.sk_c!.source, "exams");
-		const edited = D.editSkillDepths(job, { sk_b: "recognize", sk_a: null }, T3, "only for the quiz");
-		assert.deepEqual(edited.sk_b, sd("recognize", "learner", T3, "only for the quiz"));
-		assert.equal(edited.sk_a, undefined, "removed: back to what the files or the default say");
+		const edited = D.editSkillDepths(job, { sk_b: "recognize", sk_a: null, sk_c: null }, T3, "only for the quiz");
+		assert.deepEqual(edited.sk_b, { ...sd("recognize", "learner", T3, "only for the quiz"), exams: sd("apply", "exams", T2, "Exam 2024 task 3") });
+		assert.deepEqual(edited.sk_a, sd("recognize", "exams", T2), "taken off: back to the exams' kept result, no new run");
+		assert.deepEqual(edited.sk_c, job.sk_c, "null on a job's entry: nothing of the learner's to take off");
+		const back = D.editSkillDepths(edited, { sk_b: null }, T3);
+		assert.deepEqual(back.sk_b, sd("apply", "exams", T2, "Exam 2024 task 3"));
+		const bare = D.editSkillDepths({ sk_x: sd("derive", "learner") }, { sk_x: null }, T3);
+		assert.equal(bare.sk_x, undefined, "no kept result: back to the class or the default");
 		assert.deepEqual(D.withJobConditions(cond("learner", T1, { minutes: 45 }), { minutes: 90 }, "exams", T2), cond("learner", T1, { minutes: 45 }));
 		assert.deepEqual(D.withJobConditions(cond("estimated", T1), { minutes: 90 }, "exams", T2), cond("exams", T2, { minutes: 90 }));
 	});
@@ -267,7 +272,7 @@ describe("sessions and the class page get the depth (server/courses.ts)", () => 
 		assert.deepEqual(A.assessmentScope({ skillIds: [], allSkills: true }), { kind: "all" });
 		const course = courseStore.getCourse(courseId)!;
 		assert.equal(courses.sessionTargetOf(course, [a], Date.now()), undefined);
-		assert.deepEqual(courses.sessionConditionsOf(course, undefined), cond("estimated", T1, { showWork: true }));
+		assert.deepEqual(courses.sessionConditionsOf(course, undefined), { ...cond("estimated", T1, { showWork: true }), fieldSources: { showWork: "estimated" } });
 		const out = courses.createCourseSession(courseId, "learn", a);
 		assert.ok(out.ok);
 		assert.deepEqual(chatStore.getChat(out.value.id)!.course!.depths, { [a]: "recall" }, "a memorization class defaults to recall");

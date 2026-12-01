@@ -11,7 +11,7 @@
  * Every input is optional: no depth, no conditions and no sources still render a sensible section.
  */
 
-import { DEFAULT_FORMAT, DEPTH_LABELS, type Depth, type ExamConditions, type FormatMix, type ResolvedDepth } from "./depth.ts";
+import { DEFAULT_FORMAT, DEPTH_LABELS, type Depth, type DepthSource, type ExamConditions, type FormatMix, type ResolvedDepth } from "./depth.ts";
 import { sanitizeFormatMix } from "./depth-data.ts";
 import { courseLectures, type FileForLectures } from "./lectures.ts";
 
@@ -133,15 +133,45 @@ function readFormat(f: unknown): FormatMix | undefined {
 	return sanitizeFormatMix(f) ?? undefined;
 }
 
+/** What the exam's "other" items are, in words: the weigher's reading of the exam, else a pointer to read it. */
+const otherWords = (f: FormatMix): string => (f.otherKinds ? `other formats (${f.otherKinds})` : "other formats");
+
 /** "about 85% open response, 15% multiple choice". Shares of zero are left out. */
 export function formatMixText(f: FormatMix): string {
 	const mix = readFormat(f) ?? DEFAULT_FORMAT;
 	const parts = [
 		mix.open > 0 ? `${pct(mix.open)} open response` : "",
 		mix.mc > 0 ? `${pct(mix.mc)} multiple choice` : "",
-		mix.other && mix.other > 0 ? `${pct(mix.other)} other formats` : "",
+		mix.other && mix.other > 0 ? `${pct(mix.other)} ${otherWords(mix)}` : "",
 	].filter(Boolean);
 	return `about ${parts.join(", ")}`;
+}
+
+/** The default diet when the exam's format is unknown (owner: profs' exams are mostly free response). */
+const OPEN_DEFAULT_GUIDANCE =
+	"Pose mainly open-response problems written out the way the exam writes them; a multiple-choice item (the options listed A, B, C, D in the statement) is fine as a quick recall or recognize warm-up, never the main diet.";
+
+/** How practice matches a KNOWN format mix, from all three shares (CR1 review fix 11): the formats in the exam's
+ *  proportions, the largest first, each said the way the exam sets it. Unknown mix: the open-response default. Pure. */
+export function formatGuidance(format: FormatMix | undefined): string {
+	const f = format ? readFormat(format) : undefined;
+	if (!f) return OPEN_DEFAULT_GUIDANCE;
+	const other = f.other ?? 0;
+	const kinds = [
+		{ share: f.open, only: "open-response problems written out the way the exam writes them", part: "open-response problems written out the way the exam writes them" },
+		{ share: f.mc, only: "multiple-choice items built the way the exam's are (the options listed A, B, C, D in the statement, plausible distractors from real mistakes)", part: "multiple-choice items built the way the exam's are (plausible distractors from real mistakes)" },
+		{
+			share: other,
+			only: f.otherKinds ? `items in the exam's own format (${f.otherKinds}), set the way the exam sets them` : "items in the exam's own non-standard format: read the exam in the class's files to see what they are (labeling a diagram, filling in a table, …) and set them the same way",
+			part: f.otherKinds ? `items in the exam's other format (${f.otherKinds})` : "items in the exam's other formats (read the exam in the class's files to see what they are, and set them the same way)",
+		},
+	]
+		.filter((k) => k.share > 0)
+		.sort((a, b) => b.share - a.share);
+	if (kinds.length === 1 || kinds[0]!.share >= 0.95) return `Pose ${kinds[0]!.only}, as the exam does.`;
+	const half = kinds.length === 2 && Math.abs(kinds[0]!.share - kinds[1]!.share) <= 0.05;
+	const list = half ? `about half ${kinds[0]!.part} and half ${kinds[1]!.part}` : kinds.map((k) => `about ${pct(k.share)} ${k.part}`).join(", ");
+	return `Mix the session's items as the exam does: ${list}. Keep that proportion over the session rather than in every problem.`;
 }
 
 /** The conditions as one line: "aids: formula sheet, calculator · given on the exam: … · 90 minutes · working must be
@@ -158,7 +188,8 @@ export function conditionsText(c: ExamConditions): string {
 	return parts.join(" · ");
 }
 
-const sourceWord = (c: ExamConditions) => (c.source === "learner" ? "the learner set it" : c.source === "exams" ? "from the class's exams" : "estimated");
+const sourceWordOf = (source: DepthSource) => (source === "learner" ? "the learner set it" : source === "exams" ? "from the class's exams" : "estimated");
+const sourceWord = (c: ExamConditions) => sourceWordOf(c.source);
 
 /** The EXAM CONDITIONS and QUESTION FORMAT lines of a course section. `target` names what the session is for ("Midterm
  *  2"); absent, the conditions are the class's. With no conditions the format is the default mix, said to be one. */
@@ -172,15 +203,11 @@ export function conditionsBlock(mode: "learn" | "practice", conditions?: ExamCon
 	}
 	if (conditions?.showWork === true) lines.push("Ask for the working, and judge it, the way the exam's marking does.");
 	const format = readFormat(conditions?.format);
-	const mix = format && conditions ? `${formatMixText(format)} (${sourceWord(conditions)})` : `${formatMixText(DEFAULT_FORMAT)} (no exam format known yet: the default)`;
-	const mostlyMc = format ? format.mc > format.open + (format.other ?? 0) : false;
+	// the format's own source when the conditions were resolved per field (core/depth.ts resolveConditions)
+	const formatSource = (conditions as { fieldSources?: { format?: DepthSource } } | undefined)?.fieldSources?.format ?? conditions?.source;
+	const mix = format && conditions ? `${formatMixText(format)} (${sourceWordOf(formatSource ?? "estimated")})` : `${formatMixText(DEFAULT_FORMAT)} (no exam format known yet: the default)`;
 	if (mode === "practice") {
-		lines.push(
-			`QUESTION FORMAT: ask like the class's exams do. ${whose === "the class's exams" ? "Its exams are" : `${whose} is`} ${mix}. ` +
-				(mostlyMc
-					? "Pose mostly multiple-choice items built the way the exam's are (plausible distractors from real mistakes), with some open items to check the reasoning."
-					: "Pose mainly open-response problems written out the way the exam writes them; a multiple-choice item (the options listed A, B, C, D in the statement) is fine as a quick recall or recognize warm-up, never the main diet."),
-		);
+		lines.push(`QUESTION FORMAT: ask like the class's exams do. ${whose === "the class's exams" ? "Its exams are" : `${whose} is`} ${mix}. ` + formatGuidance(format));
 	} else {
 		lines.push(
 			`QUESTION FORMAT: ${whose === "the class's exams" ? "the class's exams are" : `${whose} is`} ${mix}. Write the final problem, and any worked example, in that format and the exam's wording.`,
@@ -232,7 +259,7 @@ export function practiceGroundingLines(skills: readonly GroundedSkill[], conditi
 	if (withDepth.length > 0) {
 		const used = [...new Set(withDepth.map((s) => s.depth!.depth))];
 		lines.push(
-			`REQUIRED DEPTH (${DEPTH_SCALE}): pose each problem at the depth the class needs for the skills it tags (a problem tagging several asks each at least at its own). Pass \`depth\` on EVERY \`problem\` call: the required depth listed here for the skill it tags (tagging several, the deepest of theirs); the evidence records it, and an item never counts for a depth above its own.`,
+			`REQUIRED DEPTH (${DEPTH_SCALE}): pose each problem at the depth the class needs for the skills it tags (a problem tagging several asks each at least at its own). Say on EVERY \`problem\` call the depth it asks each tagged skill at: one skill, \`depth\` (its required depth listed here); several skills, \`depths\` with each skill's id and the depth the problem really exercises it at (a definition it only recalls is recall, even when another part derives). The evidence records each skill at its own depth, and an item never counts for a depth above its own.`,
 			...withDepth.map((s) => `- [${s.id}] ${s.name}: ${depthTag(s.depth!)}`),
 			"At each depth:",
 			...used.map((d) => `- ${PRACTICE_DEPTH_RULES[d]}`),

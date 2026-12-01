@@ -328,9 +328,14 @@ describe("assessments: the service and the API", () => {
 		assert.equal(view.upcoming?.nextId, quiz.value.id);
 		assert.equal(courses.listCourseSummaries().find((c) => c.id === courseId)?.examDate, inDays(5));
 		assert.equal(courses.todayCourses().find((c) => c.courseId === courseId)?.daysLeft, 5);
+		// CR1 review fix 12: a lesson's exam line is its own target's: the quiz covers b, so a lesson on b reads the quiz; a
+		// lesson on a reads the old exam date (scope not mapped: it may hold a), never the unrelated quiz
+		const learnB = courses.createCourseSession(courseId, "learn", b);
+		assert.ok(learnB.ok);
+		assert.match(courses.courseForTurn(learnB.value.id)!.exam!, /^Quiz 3 \(quiz\), .*5 days left, covering poles$/);
 		const learn = courses.createCourseSession(courseId, "learn", a);
 		assert.ok(learn.ok);
-		assert.match(courses.courseForTurn(learn.value.id)!.exam!, /^Quiz 3 \(quiz\), .*5 days left, covering poles$/);
+		assert.match(courses.courseForTurn(learn.value.id)!.exam!, /40 days left$/);
 		// only passed dates: the card says passed, as before
 		courses.setCourseExamDate(courseId, inDays(-3));
 		assess.deleteAssessment(courseId, quiz.value.id);

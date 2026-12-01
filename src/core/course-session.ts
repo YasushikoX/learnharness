@@ -151,6 +151,8 @@ export interface SessionSkill {
 	depth?: ResolvedDepth;
 	/** Class redesign phase 1 (core/depth-prompts.ts skillSourcesOf): where the class's files teach it. */
 	sources?: SkillSources;
+	/** A context check's skill the learner has from ANOTHER class (CR1 review fix 9: the cross-class wording only then). */
+	fromOtherClass?: boolean;
 }
 
 /** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
@@ -269,10 +271,12 @@ export function courseSessionTitle(mode: CourseMode, courseTitle: string, skills
 export function courseFirstMessage(
 	mode: CourseMode,
 	courseTitle: string,
-	skills: readonly { name: string; statement: string }[],
+	skills: readonly { name: string; statement: string; fromOtherClass?: boolean }[],
 	language: LessonLanguage = "en",
 	retest = false,
 ): string {
+	// CR1 review fix 9: a check's "I know this from another course" only when it does
+	const elsewhere = skills[0]?.fromOtherClass === true;
 	if (retest && mode === "placement") return language === "nb" ? `Ny nivåtest for ${courseTitle}: bare det jeg ikke har lært eller må repetere` : `Retest for ${courseTitle}: only what I have not learned or need to review`;
 	if (language === "nb") {
 		switch (mode) {
@@ -285,7 +289,7 @@ export function courseFirstMessage(
 			case "placement":
 				return `Nivåtest for ${courseTitle}`;
 			case "check":
-				return `Jeg kan dette fra et annet kurs. Sjekk at jeg kan bruke det i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
+				return elsewhere ? `Jeg kan dette fra et annet kurs. Sjekk at jeg kan bruke det i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}` : `Gi meg en kort sjekk på dette i ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
 			case "ask":
 				return "";
 		}
@@ -300,7 +304,7 @@ export function courseFirstMessage(
 		case "placement":
 			return `Placement test for ${courseTitle}`;
 		case "check":
-			return `I already know this from another course — check that I can use it in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
+			return elsewhere ? `I already know this from another course — check that I can use it in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}` : `Give me a short check on this in ${courseTitle}: ${skills[0]?.statement ?? courseTitle}`;
 		// an Ask session opens on an empty composer: the learner's own question is the first message
 		case "ask":
 			return "";
@@ -406,10 +410,21 @@ export function coursePromptSection(
 		if (mode === "practice") {
 			body.push(`Work through the session's skills in the order listed (it is mixed on purpose, so that skills are practiced between one another): give each skill at least one problem before returning to any. When the arc is complete — or the learner says they are done — close in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`);
 		} else if (mode === "check") {
+			const checked = skills[0];
+			// CR1 review fix 9: a check may be on a skill never learned (the learner asked to check it without a lesson); the
+			// cross-class wording only when the skill comes from another class
+			const opening = checked?.fromOtherClass
+				? "CONTEXT CHECK — the learner already has this skill from another course. This is a SHORT session, not a lesson: confirm the skill works for them in THIS course's context."
+				: checked && !checked.learned
+					? "SHORT CHECK — the learner has not learned this skill in this app yet and asked to check it without a lesson (they may know it already). This is a SHORT session, not a lesson: find out whether they can do it the way this course asks."
+					: "SHORT CHECK — the learner has this skill already. This is a SHORT session, not a lesson: confirm it still works for them the way this course asks.";
+			const pause = checked?.fromOtherClass
+				? "- In the pause after it, explain briefly only what is different here — notation, conventions, pitfalls particular to this course. Never re-teach the skill."
+				: "- In the pause after it, say briefly what was right and what was missing, in this course's notation and conventions. Never turn it into a lesson.";
 			body.push(
-				"CONTEXT CHECK — the learner already has this skill from another course. This is a SHORT session, not a lesson: confirm the skill works for them in THIS course's context.",
+				opening,
 				"- Pose one problem (two at most) framed the way this course uses the skill: its material, notation, conventions and typical tasks.",
-				"- In the pause after it, explain briefly only what is different here — notation, conventions, pitfalls particular to this course. Never re-teach the skill.",
+				pause,
 				`- Once they have shown it, wrap up in two or three sentences, call \`${FINISH_SESSION_TOOL}\`, and pose nothing more. If a problem reveals a real gap, say so plainly and recommend a Learn session on the skill instead of stretching this one.`,
 			);
 		} else {

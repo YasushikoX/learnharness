@@ -8,8 +8,8 @@
  * Undo needs, and the words the page shows. Every edit by the learner is `source: "learner"`, which no job overwrites.
  */
 
-import { DEFAULT_FORMAT, DEPTH_LABELS, type ExamConditions, type FormatMix, type ResolvedDepth, type SkillDepth } from "./depth.ts";
-import { AID_CHARS, AIDS_MAX, DEPTH_REASON_MAX, GIVEN_FORMULA_CHARS, GIVEN_FORMULAS_MAX, MINUTES_MAX, sanitizeExamConditions, sanitizeSkillDepths } from "./depth-data.ts";
+import { DEFAULT_FORMAT, DEPTH_LABELS, resolveConditions, type ExamConditions, type FormatMix, type ResolvedDepth, type SkillDepth } from "./depth.ts";
+import { AID_CHARS, AIDS_MAX, DEPTH_REASON_MAX, OTHER_KINDS_CHARS, GIVEN_FORMULA_CHARS, GIVEN_FORMULAS_MAX, MINUTES_MAX, sanitizeExamConditions, sanitizeSkillDepths } from "./depth-data.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const line = (raw: unknown, max: number): string => (typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -33,7 +33,8 @@ export function parseFormatMix(raw: unknown): FormatMix | null {
 	const o = r(open);
 	const m = r(mc);
 	const x = other > 0 ? Math.max(0, Math.round((1 - o - m) * 100) / 100) : 0;
-	return { open: o, mc: m, ...(x > 0 ? { other: x } : {}) };
+	const kinds = x > 0 ? line(raw.otherKinds, OTHER_KINDS_CHARS) : "";
+	return { open: o, mc: m, ...(x > 0 ? { other: x } : {}), ...(kinds ? { otherKinds: kinds } : {}) };
 }
 
 const list = (raw: unknown, max: number, chars: number): string[] | null => {
@@ -156,7 +157,7 @@ export function formatLabel(mix: FormatMix): string {
 
 /** The format as a sentence for a card or a tool result: "85% open response, 15% multiple choice". Pure. */
 export function formatShares(mix: FormatMix): string {
-	return [`${pct(mix.open)} open response`, `${pct(mix.mc)} multiple choice`, ...(mix.other ? [`${pct(mix.other)} other`] : [])].join(", ");
+	return [`${pct(mix.open)} open response`, `${pct(mix.mc)} multiple choice`, ...(mix.other ? [`${pct(mix.other)} other${mix.otherKinds ? ` (${mix.otherKinds})` : ""}`] : [])].join(", ");
 }
 
 /** "Open response · formula sheet · 90 min · show work", or "" when nothing is known. Pure. */
@@ -193,12 +194,14 @@ export function conditionsLines(c: ExamConditions | undefined | null): string[] 
 	];
 }
 
-/** What a class sits under when its assessment says nothing: the assessment's own conditions, else the class-wide ones. */
-export function effectiveConditions(course: { examConditions?: ExamConditions }, assessment?: { conditions?: ExamConditions }): { conditions: ExamConditions | undefined; from: "assessment" | "class" | "none" } {
+/** What an assessment is sat under: its own conditions and the class-wide ones resolved per field (core/depth.ts
+ *  resolveConditions: the learner's own first at either level, then the exams', then an estimate). `from`: whether the
+ *  assessment has conditions of its own. */
+export function effectiveConditions(course: { examConditions?: ExamConditions }, assessment?: { conditions?: ExamConditions | null }): { conditions: ExamConditions | undefined; from: "assessment" | "class" | "none" } {
 	const own = sanitizeExamConditions(assessment?.conditions);
-	if (own) return { conditions: own, from: "assessment" };
 	const wide = sanitizeExamConditions(course.examConditions);
-	return wide ? { conditions: wide, from: "class" } : { conditions: undefined, from: "none" };
+	const conditions = resolveConditions(wide, own);
+	return { conditions, from: own ? "assessment" : wide ? "class" : "none" };
 }
 
 /** The format mix a session would use for these conditions (the contract's default when none). */

@@ -183,11 +183,12 @@ describe("the lesson grade hook", () => {
 		assert.deepEqual(await lessonGradeHook({ skill })(callOf(messages())), { details: { grades: [], gradeError: "out of credit (Google)" } });
 	});
 
-	it("does nothing for other tools, a refused finish, a finish with no final problem, or with no grader installed", async () => {
+	it("does nothing for other tools, a refused finish, or with no grader installed; marks a finish with no final problem", async () => {
 		installPracticeGrader(async () => ({ grades: [{ skill: "sk_a", grade: "good" }] }));
 		assert.equal(await lessonGradeHook({ skill })(callOf(messages(), "quiz")), undefined);
 		assert.equal(await lessonGradeHook({ skill })(callOf(messages(), "finish_lesson", true)), undefined);
-		assert.equal(await lessonGradeHook({ skill })(callOf([finish("f1")])), undefined);
+		// CR1 review fix 5: a finish with no final problem is marked, so it is no clean evidence of a depth
+		assert.deepEqual(await lessonGradeHook({ skill })(callOf([finish("f1")])), { details: { noFinal: true } });
 		installPracticeGrader(null);
 		assert.equal(await lessonGradeHook({ skill })(callOf(messages())), undefined);
 	});

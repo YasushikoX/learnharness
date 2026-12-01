@@ -177,7 +177,7 @@ describe("an older build's stripped assessment never wipes its depths or conditi
 		assert.deepEqual(read.skillDepths, {});
 		assert.equal(read.conditions, null);
 		const course = { ...base, skills: ["sk_a"], examConditions: cond("estimated", T1, { minutes: 60 }) } as unknown as CourseRecord;
-		assert.deepEqual(courses.sessionConditionsOf(course, read), cond("estimated", T1, { minutes: 60 }));
+		assert.deepEqual(courses.sessionConditionsOf(course, read), { ...cond("estimated", T1, { minutes: 60 }), fieldSources: { minutes: "estimated" } });
 		// next: an older device (stripped) against the cleared copy as the new base
 		const nextBase = { ...base, assessments: [out] };
 		const older = { ...base, updatedAt: T3, assessments: [{ ...item, updatedAt: T3 }] };

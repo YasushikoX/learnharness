@@ -172,7 +172,7 @@ export type ClassChange =
 	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: CourseDraft | null }
 	// Class redesign phase 1 (S5): the learner's depth for some skills (of the class, or of one assessment), and the
 	// conditions an assessment (or the whole class) is sat under
-	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, SkillDepth | null>; after: Record<string, SkillDepth | null>; names: Record<string, string> }
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, SkillDepth | null>; after: Record<string, SkillDepth | null>; names: Record<string, string>; addedToScope?: string[]; scopeWasUnmapped?: true }
 	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
 
 /** What a save may carry (fields present = fields changed). */
@@ -296,9 +296,14 @@ function changeLine(change: ClassChange): string {
 		}
 		case "depth": {
 			const where = change.assessmentTitle ? ` for ${change.assessmentTitle}` : "";
+			const word = (e: SkillDepth | null) => (!e ? "back to what the class says" : e.source === "learner" ? DEPTH_LABELS[e.depth].toLowerCase() : `back to what the exams say (${DEPTH_LABELS[e.depth].toLowerCase()})`);
+			// CR1 review fix 10: a depth for an assessment that did not cover the skill put it on that assessment
+			const added = change.addedToScope?.length
+				? ` Added ${change.addedToScope.map((id) => change.names[id] ?? id).join(", ")} to ${change.assessmentTitle ?? "the assessment"}'s skills${change.scopeWasUnmapped ? " (it listed none before: tell the learner to add its other skills on the class page)" : ""}: tell the learner so.`
+				: "";
 			return `Set the depth${where}: ${Object.entries(change.after)
-				.map(([id, e]) => `${change.names[id] ?? id} ${e ? DEPTH_LABELS[e.depth].toLowerCase() : "back to what the class says"}`)
-				.join(", ")}. ${CARD}`;
+				.map(([id, e]) => `${change.names[id] ?? id} ${word(e)}`)
+				.join(", ")}.${added} ${CARD}`;
 		}
 		case "conditions": {
 			const where = change.assessmentTitle ?? "the class's exams";

@@ -85,7 +85,7 @@ describe("courseForTurn: sources and conditions", () => {
 		const section = courses.courseForTurn(started.value.id)!.section;
 		assert.match(section, new RegExp(`- \\[${a}\\] Variance: the skill map cites "Lecture 2 p\\. 3" · lecture "2: Spread" \\(files: ${file.id} "Lecture 2\\.md"\\)`));
 		assert.match(section, new RegExp(`- \\[${a}\\] Variance: Recall \\(the learner set it: only the definition\\)`));
-		assert.match(section, /Pass `depth` on EVERY `problem` call/);
+		assert.match(section, /on EVERY `problem` call the depth it asks each tagged skill at/);
 		assert.match(section, /EXAM CONDITIONS for "Midterm 2" \(from the class's exams\): aids allowed: formula sheet · 45 minutes\./);
 		assert.match(section, /"Midterm 2" is about 20% open response, 80% multiple choice/);
 		assert.doesNotMatch(section, /calculator/);

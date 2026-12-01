@@ -15,7 +15,7 @@
  * entry; the learner (class page, Short question) through `editSkillDepths` / `learnerConditions`.
  */
 
-import { DEPTHS, type Depth, type DepthSource, type ExamConditions, type FormatMix, type SkillDepth, type SkillDepths } from "./depth.ts";
+import { DEPTHS, type Depth, type DepthSource, type ExamConditions, type FormatMix, type JobSkillDepth, type SkillDepth, type SkillDepths } from "./depth.ts";
 
 /** Entries one map holds at most (a class's skill map is far smaller; this only bounds a hostile or corrupt record). */
 export const SKILL_DEPTHS_MAX = 500;
@@ -25,6 +25,8 @@ export const AIDS_MAX = 12;
 export const AID_CHARS = 80;
 export const GIVEN_FORMULAS_MAX = 40;
 export const GIVEN_FORMULA_CHARS = 300;
+/** What a format mix's "other" items are, in a few words. */
+export const OTHER_KINDS_CHARS = 120;
 /** A sitting of at most a day. */
 export const MINUTES_MAX = 24 * 60;
 
@@ -43,11 +45,19 @@ export function isDepthSource(v: unknown): v is DepthSource {
 	return typeof v === "string" && (SOURCES as readonly string[]).includes(v);
 }
 
-/** One entry checked; null when it cannot be read. */
+/** The job's result a learner entry keeps under itself (`SkillDepth.exams`); null when it cannot be read. */
+function sanitizeJobDepth(raw: unknown): JobSkillDepth | null {
+	if (!isObj(raw) || !isDepth(raw.depth) || (raw.source !== "exams" && raw.source !== "estimated") || !isIso(raw.updatedAt)) return null;
+	const reason = line(raw.reason, DEPTH_REASON_MAX);
+	return { depth: raw.depth, source: raw.source, ...(reason ? { reason } : {}), updatedAt: raw.updatedAt };
+}
+
+/** One entry checked; null when it cannot be read. A learner entry keeps the job result under it (`exams`). */
 export function sanitizeSkillDepth(raw: unknown): SkillDepth | null {
 	if (!isObj(raw) || !isDepth(raw.depth) || !isDepthSource(raw.source) || !isIso(raw.updatedAt)) return null;
 	const reason = line(raw.reason, DEPTH_REASON_MAX);
-	return { depth: raw.depth, source: raw.source, ...(reason ? { reason } : {}), updatedAt: raw.updatedAt };
+	const exams = raw.source === "learner" ? sanitizeJobDepth(raw.exams) : null;
+	return { depth: raw.depth, source: raw.source, ...(reason ? { reason } : {}), updatedAt: raw.updatedAt, ...(exams ? { exams } : {}) };
 }
 
 /** A stored map read defensively: malformed entries dropped, at most SKILL_DEPTHS_MAX (learner entries kept first, then
@@ -84,7 +94,8 @@ export function sanitizeFormatMix(raw: unknown): FormatMix | null {
 	const sum = open + mc + other;
 	if (sum <= 0) return null;
 	const round = (v: number) => Math.round((v / sum) * 1000) / 1000;
-	return { open: round(open), mc: round(mc), ...(other > 0 ? { other: round(other) } : {}) };
+	const otherKinds = other > 0 ? line(raw.otherKinds, OTHER_KINDS_CHARS) : "";
+	return { open: round(open), mc: round(mc), ...(other > 0 ? { other: round(other) } : {}), ...(otherKinds ? { otherKinds } : {}) };
 }
 
 function cleanList(raw: unknown, max: number, chars: number): string[] {
@@ -170,25 +181,41 @@ export function mergeExamConditions(base: unknown, local: unknown, remote: unkno
 
 // ─── writing ────────────────────────────────────────────────────────────────
 
-/** A job's result written over a held map: every entry the job gives replaces a job's or an estimate, never a learner
- *  entry; entries the job does not mention are kept. Pure. */
+/** A job's result written over a held map: every entry the job gives replaces a job's or an estimate; on a LEARNER entry
+ *  it is kept under it (`exams`: what "Let the exams decide" falls back to), never over it. Entries the job does not
+ *  mention are kept. Pure. */
 export function withJobDepths(held: unknown, incoming: Readonly<Record<string, { depth: Depth; reason?: string }>>, source: Exclude<DepthSource, "learner">, now: string): SkillDepths {
 	const next = sanitizeSkillDepths(held);
 	for (const [id, v] of Object.entries(incoming)) {
-		if (!isDepth(v?.depth) || next[id]?.source === "learner") continue;
+		if (!isDepth(v?.depth)) continue;
 		const reason = line(v.reason, DEPTH_REASON_MAX);
-		next[id] = { depth: v.depth, source, ...(reason ? { reason } : {}), updatedAt: now };
+		const job: JobSkillDepth = { depth: v.depth, source, ...(reason ? { reason } : {}), updatedAt: now };
+		const own = next[id];
+		next[id] = own?.source === "learner" ? { ...own, exams: job } : job;
 	}
 	return sanitizeSkillDepths(next);
 }
 
-/** The learner's edits (`null` = remove their entry: back to what the files or the default say). Pure. */
+/** The job's result under a learner entry, or the job entry itself; undefined when the entry holds none. Pure. */
+export function jobDepthOf(entry: SkillDepth | null | undefined): JobSkillDepth | undefined {
+	if (!entry) return undefined;
+	if (entry.source !== "learner") return { depth: entry.depth, source: entry.source, ...(entry.reason ? { reason: entry.reason } : {}), updatedAt: entry.updatedAt };
+	return entry.exams;
+}
+
+/** The learner's edits. A depth makes the learner's entry and keeps the job's result it overrides under it (`exams`);
+ *  `null` takes the learner's entry off: back to that kept result when there is one (no new model run), else to the
+ *  class's or the default. Pure. */
 export function editSkillDepths(held: unknown, edits: Readonly<Record<string, Depth | null>>, now: string, reason?: string): SkillDepths {
 	const next = sanitizeSkillDepths(held);
 	const why = line(reason, DEPTH_REASON_MAX);
 	for (const [id, depth] of Object.entries(edits)) {
-		if (depth === null) delete next[id];
-		else if (isDepth(depth)) next[id] = { depth, source: "learner", ...(why ? { reason: why } : {}), updatedAt: now };
+		const job = jobDepthOf(next[id]);
+		if (depth === null) {
+			if (next[id]?.source !== "learner") continue; // nothing of the learner's to take off
+			if (job) next[id] = job;
+			else delete next[id];
+		} else if (isDepth(depth)) next[id] = { depth, source: "learner", ...(why ? { reason: why } : {}), updatedAt: now, ...(job ? { exams: job } : {}) };
 	}
 	return sanitizeSkillDepths(next);
 }

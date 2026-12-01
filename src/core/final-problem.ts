@@ -12,6 +12,7 @@
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { FINISH_LESSON_TOOL, VOCABULARY_REFUSAL_HEAD } from "./course-session.ts";
+import { DEPTHS, type Depth } from "./depth.ts";
 import type { LhMessage } from "./native-messages.ts";
 import { normalizeQuizType } from "./question-core.ts";
 import { hintPageId } from "./sketch.ts";
@@ -64,6 +65,30 @@ function lastFinishAttempt(messages: readonly unknown[], exceptCallId: string): 
 		if (content.some((b) => b.type === "toolCall" && b.name === FINISH_LESSON_TOOL && !vocabularyRefused.has(b.id))) return i;
 	}
 	return -1;
+}
+
+/** CR1 review fix 4: the depth a course lesson's final problem is asked at, stamped on the `explain` call itself when it
+ *  is POSED (`depth`, beside its own arguments), so the finish graded against it records that depth even when the learner
+ *  changed the class's depth while it was open. Mutates the call's arguments in place (the record keeps them); a call
+ *  that is not a final problem, or no depth, is left alone. */
+export function stampFinalDepth(call: { name: string; arguments?: unknown }, depth: Depth | undefined): void {
+	if (!depth || call.name !== EXPLAIN_TOOL) return;
+	const args = call.arguments as Record<string, unknown> | undefined;
+	if (!args || typeof args !== "object" || normalizeQuizType(args.type) !== "final") return;
+	args.depth = depth;
+}
+
+/** The depth stamped on the final problem a finish's grading span opens with (`finalProblemSpanOf`); undefined when it
+ *  carries none (a final posed before the stamp). */
+export function finalProblemDepthOf(span: readonly LhMessage[]): Depth | undefined {
+	const final = lastFinalProblemOf(span);
+	if (!final) return undefined;
+	for (const b of (span[final.index] as AssistantMessage).content) {
+		if (b.type !== "toolCall" || b.id !== final.callId) continue;
+		const d = (b.arguments as { depth?: unknown } | undefined)?.depth;
+		if (typeof d === "string" && (DEPTHS as readonly string[]).includes(d)) return d as Depth;
+	}
+	return undefined;
 }
 
 /** Why a `finish_lesson` call must wait, or null when it may go through: a final problem has to be answered (and not

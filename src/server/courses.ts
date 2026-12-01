@@ -108,8 +108,8 @@ import {
 } from "./course-coverage.ts";
 import { stampNewSession, titleFromPrompt } from "./chats.ts";
 import { abortAssessmentFind, allSelfReports, learnerTimeZone, stampAfter, upcomingView } from "./assessments.ts";
-import { assessmentCovers, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
-import { resolveDepth, type Depth, type ExamConditions, type ResolvedDepth } from "../core/depth.ts";
+import { assessmentCovers, assessmentScope, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
+import { resolveConditions, resolveDepth, type Depth, type ExamConditions, type ResolvedConditions, type ResolvedDepth } from "../core/depth.ts";
 import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
 import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
@@ -557,9 +557,21 @@ export function liveSessionDepths(chatId: string): Record<string, Depth> {
 	return Object.fromEntries([...depths].map(([id, d]) => [id, d.depth]));
 }
 
-/** The conditions a session is told: its target's own, else the class-wide ones; undefined when neither is set. */
-export function sessionConditionsOf(course: CourseRecord, target: Assessment | undefined): ExamConditions | undefined {
-	return target?.conditions ?? sanitizeExamConditions(course.examConditions) ?? undefined; // null: cleared, the class's apply
+/** The conditions a session is told, resolved PER FIELD (core/depth.ts resolveConditions, CR1 review fix 7): the
+ *  learner's own beats the exams', which beat an estimate, at either level; at one source the target's beats the
+ *  class's. Undefined when neither level sets anything (a target's `null` is a clear: only the class's apply). */
+export function sessionConditionsOf(course: CourseRecord, target: Assessment | undefined): ResolvedConditions | undefined {
+	return resolveConditions(sanitizeExamConditions(course.examConditions), sanitizeExamConditions(target?.conditions));
+}
+
+/** The exam line a session's pace reads (CR1 review fix 12): the SAME target its depth and conditions come from, dated
+ *  in the learner's time zone. An undated target sets no deadline. With no target at all, the nearest upcoming
+ *  assessment whose scope may hold one of the session's skills (one listing it, or one not mapped yet, as the old exam
+ *  date is), never an unrelated quiz. */
+export function sessionExamLine(course: CourseRecord, skillIds: readonly string[], target: Assessment | undefined, now: number, timeZone?: string): string | undefined {
+	if (target) return isUpcoming(target, now, timeZone) ? assessmentWhen(target, now, timeZone) : undefined;
+	const mayHold = courseAssessments(course).filter((a) => assessmentScope(a).kind === "unmapped" || skillIds.some((id) => assessmentCovers(a, id)));
+	return assessmentWhen(nextAssessment(mayHold, now, timeZone), now, timeZone);
 }
 
 /** Each skill's depthShown (core/mastery.ts) over every class's evidence: a skill is shared, and so is what it showed. */
@@ -1081,12 +1093,18 @@ function launchWeigh(course: CourseRecord, snapshot?: ReturnType<typeof weighInp
 
 type WeighedDepthEntry = WeighedCourse["assessments"][number]["skillDepths"][number];
 
-/** A weigher result written over a held depth map through core/depth-data.ts withJobDepths (never over a learner entry).
+/** A weigher result written over a held depth map through core/depth-data.ts withJobDepths (never over a learner entry;
+ *  kept under it, for "Let the exams decide").
  *  The run replaces the previous jobs' entries: a job entry it no longer gives (a sparse assessment override it dropped,
  *  a skill no longer on the map) goes; learner entries stay. */
 function mergeWeighedDepths(held: SkillDepths | undefined, depths: readonly WeighedDepthEntry[], skillIds: readonly string[], updatedAt: string): SkillDepths | undefined {
 	const allowed = new Set(skillIds);
-	let next: SkillDepths = Object.fromEntries(Object.entries(sanitizeSkillDepths(held)).filter(([, d]) => d.source === "learner"));
+	// the learner's entries stay, each without the previous run's result under it (this run's replaces it: CR1 review fix 8)
+	let next: SkillDepths = Object.fromEntries(
+		Object.entries(sanitizeSkillDepths(held))
+			.filter(([, d]) => d.source === "learner")
+			.map(([id, { exams: _previous, ...own }]) => [id, own]),
+	);
 	for (const source of ["exams", "estimated"] as const) {
 		const incoming = Object.fromEntries(depths.filter((d) => d.source === source && allowed.has(d.skill)).map(({ skill, depth, reason }) => [skill, { depth, reason }]));
 		next = withJobDepths(next, incoming, source, updatedAt);
@@ -1608,7 +1626,8 @@ export function createCourseSession(
 			break;
 		case "check":
 			if (skillId === undefined) return { ok: false, status: 400, error: "A context check needs a skill" };
-			if (!ctx.skillStates.has(skillId)) return { ok: false, status: 409, error: "Learn this skill first — a context check is for skills you already have" };
+			// CR1 review fix 9: a short check on a skill never learned (a locked one included) is allowed, as Practice is;
+			// the skip guard above still holds
 			ids = [skillId];
 			break;
 	}
@@ -1622,7 +1641,7 @@ export function createCourseSession(
 	const conditions = mode === "placement" ? undefined : sessionConditionsOf(course, target);
 	const skills = ids.map((id) => {
 		const depth = depths.get(id);
-		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}) };
+		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}), ...(mode === "check" && p.contextCheck.includes(id) ? { fromOtherClass: true } : {}) };
 		if (mode !== "placement") return base;
 		const requires = (ctx.skills.get(id)?.requires ?? []).filter((r) => idSet.has(r));
 		return {
@@ -1662,7 +1681,8 @@ export function createCourseSession(
 			background,
 			propositions: picked.map((n) => ({ id: n.id, name: n.name, statement: n.statement })),
 			chains,
-			...(conditions ? { conditions } : {}),
+			// the card keeps the resolved conditions themselves (not where each field came from)
+			...(conditions ? { conditions: (({ fieldSources: _sources, ...card }) => card)(conditions) } : {}),
 		}),
 	]);
 	// a course's activity order follows its sessions
@@ -1724,10 +1744,11 @@ export function courseDeletionImpact(chatIds: readonly string[]): CourseDeletion
 	return { sessions, courses, skills: skills.size };
 }
 
-/** A review or practice course session's course and skills (id + name + the class's required depth), for the tutor's
+/** A review or practice course session's course and skills (id + name + the class's required depth + whether it has a
+ *  review state), for the tutor's
  *  "Learn <skill>" buttons on a concluded problem (a recall or recognize skill is offered practice later instead, class
  *  redesign phase 1). Null for any other session, or when the chat is unknown. */
-export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string; depth?: Depth }> } | null {
+export function courseSessionSkillNames(chatId: string): { courseId: string; skills: Array<{ id: string; name: string; depth?: Depth; reviewed?: true }> } | null {
 	const link = chatCourseEvidence(chatId)?.link;
 	if (!link || (link.mode !== "review" && link.mode !== "practice")) return null;
 	const graph = getGraph(stores.graphStore);
@@ -1736,7 +1757,12 @@ export function courseSessionSkillNames(chatId: string): { courseId: string; ski
 	const course = stores.courseStore.getCourse(link.courseId);
 	// the same required depth the session's course section names (its target assessment's, else the class's)
 	const depths = course ? sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now(), learnerTimeZone(chatId))) : undefined;
-	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name, ...(depths?.get(id) ? { depth: depths.get(id)!.depth } : {}) }));
+	// CR1 review fix 13: `reviewed` when the skill has a review state (a memory state), so the card promises Review only then
+	// (a first-ever miss creates none)
+	const states = readContext().skillStates;
+	const skills = link.skillIds
+		.filter((id) => all.has(id))
+		.map((id) => ({ id, name: all.get(id)!.name, ...(depths?.get(id) ? { depth: depths.get(id)!.depth } : {}), ...(states.has(id) ? { reviewed: true as const } : {}) }));
 	return { courseId: link.courseId, skills };
 }
 
@@ -1789,9 +1815,11 @@ export function courseForTurn(
 	// the course section's one source of truth for the conditions: the target's own, else the class's, else (absent)
 	// DEFAULT_FORMAT, which the section names as the default
 	const grounding = { ...(conditions ? { conditions } : {}), ...(target ? { target: target.title } : {}) };
+	// CR1 review fix 9: a check's cross-class wording only when the skill comes from another class
+	const otherClass = link.mode === "check" && course ? new Set(partitionOf(course, ctx).contextCheck) : undefined;
 	const skills = link.skillIds.filter((id) => ctx.skills.has(id)).map((id) => {
 		const depth = depths.get(id);
-		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}) };
+		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}), ...(otherClass?.has(id) ? { fromOtherClass: true } : {}) };
 		if (link.mode !== "placement") return base;
 		const requires = (ctx.skills.get(id)?.requires ?? []).filter((r) => idSet.has(r));
 		return {
@@ -1836,7 +1864,13 @@ export function courseForTurn(
 	// The exam date becomes the teacher's exam line ("12 Dec 2026, 30 days left"), read fresh every turn so a changed
 	// date, and each passing day, reach the sessions already running. The course's stored time note is no longer read.
 	// WP8: the NEXT assessment (the old exam date reads exactly as before)
-	const exam = course ? assessmentWhen(nextAssessment(courseAssessments(course), Date.now()), Date.now()) : undefined;
+	// CR1 review fix 12: the same target (and time zone) the depth and conditions above come from; the placement test,
+	// which has no target, the class's next assessment
+	const exam = !course
+		? undefined
+		: link.mode === "placement"
+			? assessmentWhen(nextAssessment(courseAssessments(course), ctx.now, learnerTimeZone(chatId)), ctx.now, learnerTimeZone(chatId))
+			: sessionExamLine(course, link.skillIds, target, ctx.now, learnerTimeZone(chatId));
 	// a lesson's one skill: the final problem is graded for it (core/final-problem.ts)
 	const lessonSkill = skills[0] ? { id: skills[0].id, name: skills[0].name } : undefined;
 	// the learned prerequisites of the lesson's skill: what its recall opener may test (core/final-problem.ts)

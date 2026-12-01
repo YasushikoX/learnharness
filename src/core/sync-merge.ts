@@ -503,6 +503,38 @@ function mergeAssessmentDepths(merged: unknown[], local: unknown, remote: unknow
 	});
 }
 
+/** The assessment fields an older build's allowlist drops (class redesign phase 1). */
+const ASSESSMENT_OVERLAY_FIELDS = ["skillDepths", "conditions"] as const;
+
+/**
+ * A course file PULLED as it is from the repo (this device changed nothing since the last sync, so the engine takes the
+ * repo's bytes without a merge; CR1 review fix 1): when the repo's copy was written by an OLDER build, its assessments
+ * lack the overlay fields (`skillDepths`, `conditions`) because that build rebuilds each item from a field allowlist.
+ * For every assessment both copies hold LIVE, a field the repo's copy LACKS is taken from this device's copy (which is
+ * the last synced one): absence means "an older build did not keep it", never a clear. An explicit clear in the repo's
+ * copy (`skillDepths: {}`, `conditions: null`) is kept, a deletion (tombstone) or a removed item stays removed, and
+ * class-level fields are untouched (the older course store writes back every field it read). Returns the repaired file,
+ * or null when nothing was missing (the repo's bytes are taken as they are). Pure.
+ */
+export function restoreCourseOverlayOnPull(local: string, remote: string): string | null {
+	const l = parseObj(local);
+	const r = parseObj(remote);
+	if (!l || !r || !Array.isArray(r.assessments)) return null;
+	const mine = new Map<string, Obj>();
+	for (const e of arr(l.assessments)) if (isObj(e) && typeof e.id === "string" && e.deleted !== true) mine.set(e.id, e);
+	let changed = false;
+	const assessments = r.assessments.map((e) => {
+		if (!isObj(e) || typeof e.id !== "string" || e.deleted === true) return e;
+		const own = mine.get(e.id);
+		if (!own) return e;
+		const missing = ASSESSMENT_OVERLAY_FIELDS.filter((k) => !(k in e) && k in own);
+		if (missing.length === 0) return e;
+		changed = true;
+		return { ...e, ...Object.fromEntries(missing.map((k) => [k, own[k]])) };
+	});
+	return changed ? pretty({ ...r, assessments }) : null;
+}
+
 // ─── Graph ledgers (JSONL) ─────────────────────────────────────────────────
 
 interface Line {

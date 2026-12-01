@@ -34,6 +34,7 @@ import { healToolRecord } from "./tools/heal.ts";
 import { verifyQuestion } from "./question-verify.ts";
 import type { GraphStore } from "../core/ports.ts";
 import type { LessonVocabulary } from "../core/coverage-ledger.ts";
+import type { Depth } from "../core/depth.ts";
 
 export { jobTools };
 export type { ProbeDoneContext } from "./tools/probe.ts";
@@ -499,6 +500,8 @@ export interface TeacherToolContext extends PlanToolContext {
 		openerSkills?: ReadonlyArray<{ id: string; name: string }>;
 		/** The skill's vocabulary finish check (WP5, core/coverage-ledger.ts); absent without coverage. */
 		vocabulary?: LessonVocabulary;
+		/** The skill's required depth, read live (CR1 review fix 4): stamped on the final problem when it is posed. */
+		depth?: () => Depth | undefined;
 	};
 }
 

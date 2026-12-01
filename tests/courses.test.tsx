@@ -566,7 +566,9 @@ describe("course sessions (core/course-session.ts)", () => {
 		assert.equal(session.courseFirstMessage("practice", "Calc", [{ name: "A", statement: "x" }, { name: "B", statement: "y" }], "nb"), "Øv på: A, B");
 		assert.equal(session.courseFirstMessage("review", "Calc", [], "nb"), "Repeter ferdighetene mine som skal repeteres nå");
 		assert.equal(session.courseFirstMessage("placement", "Calc", [], "nb"), "Nivåtest for Calc");
-		assert.match(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Gjør a" }], "nb"), /^Jeg kan dette fra et annet kurs\. Sjekk at jeg kan bruke det i Calc: Gjør a$/);
+		assert.match(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Gjør a", fromOtherClass: true }], "nb"), /^Jeg kan dette fra et annet kurs\. Sjekk at jeg kan bruke det i Calc: Gjør a$/);
+		// CR1 review fix 9: the cross-class words only when the skill comes from another class
+		assert.equal(session.courseFirstMessage("check", "Calc", [{ name: "A", statement: "Do a" }]), "Give me a short check on this in Calc: Do a");
 	});
 
 	it("the prompt section: Learn targets one skill and finishes; practice modes carry the tagging law; the placement test grades", () => {
@@ -985,8 +987,11 @@ describe("the course service (src/server/courses.ts)", () => {
 		chatStore.deleteChat(placement.value.id);
 
 		assert.equal(courses.createCourseSession(second.id, "check").ok, false, "a check needs a skill");
+		// CR1 review fix 9: a short check on a skill never learned is allowed (without the cross-class wording)
 		const unlearned = courses.createCourseSession(second.id, "check", d);
-		assert.ok(!unlearned.ok && unlearned.status === 409, "only for skills the learner has");
+		assert.ok(unlearned.ok, !unlearned.ok ? unlearned.error : "");
+		assert.doesNotMatch(unlearned.value.prompt, /another course/);
+		chatStore.deleteChat(unlearned.value.id);
 		const check = courses.createCourseSession(second.id, "check", a);
 		assert.ok(check.ok);
 		assert.equal(check.value.title, "Context check: A");

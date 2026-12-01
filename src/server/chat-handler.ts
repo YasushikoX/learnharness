@@ -1146,7 +1146,7 @@ export async function handleChatInput(
 						imageModel,
 						// A course lesson (owner, 2026-11-13): its skill, for the final problem and the grader's rating of it.
 						// WP5: and, when the class has vocabulary coverage, the skill's terms for the finish check.
-						...(course?.mode === "learn" && course.lessonSkill ? { lesson: { skill: course.lessonSkill, sessionModel: conversation, ...(course.openerSkills ? { openerSkills: course.openerSkills } : {}), ...(course.vocabulary ? { vocabulary: course.vocabulary } : {}) } } : {}),
+						...(course?.mode === "learn" && course.lessonSkill ? { lesson: { skill: course.lessonSkill, sessionModel: conversation, ...(course.openerSkills ? { openerSkills: course.openerSkills } : {}), ...(course.vocabulary ? { vocabulary: course.vocabulary } : {}), ...(course.depths ? { depth: () => course.depths!()[course.lessonSkill!.id] } : {}) } } : {}),
 					},
 					agentOpts,
 				)

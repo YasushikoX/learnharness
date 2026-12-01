@@ -282,12 +282,15 @@ describe("automatic exam reads", () => {
 		assert.equal(result.weightsError, undefined);
 		assert.equal(result.pastExams, 1);
 		assert.deepEqual(result.examConditions, learnerConditions);
-		assert.deepEqual(result.skillDepths?.[a], learnerDepth);
+		// the learner's entry stands; the run's own result is kept under it for "Let the exams decide" (CR1 review fix 8)
+		assert.deepEqual({ ...result.skillDepths?.[a], exams: undefined }, { ...learnerDepth, exams: undefined });
+		assert.equal(result.skillDepths?.[a]?.exams?.source, "exams");
 		assert.equal(result.skillDepths?.[b]?.source, "estimated");
 		assert.deepEqual(result.skillWeights?.[a], { w: 0, by: "learner" });
 		assert.equal(result.skillWeights?.[b]?.w, 2);
 		const [savedFinal, savedQuiz] = result.assessments as Assessment[];
-		assert.deepEqual(savedFinal?.skillDepths?.[a], learnerDepth);
+		assert.deepEqual({ ...savedFinal?.skillDepths?.[a], exams: undefined }, { ...learnerDepth, exams: undefined });
+		assert.equal(savedFinal?.skillDepths?.[a]?.exams?.source, "exams");
 		assert.equal(savedFinal?.skillDepths?.[b]?.depth, "derive");
 		assert.deepEqual(savedFinal?.conditions?.givenFormulas, ["x^2"]);
 		assert.deepEqual(savedQuiz?.conditions, learnerConditions);
