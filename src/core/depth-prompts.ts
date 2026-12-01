@@ -12,6 +12,7 @@
  */
 
 import { DEFAULT_FORMAT, DEPTH_LABELS, type Depth, type ExamConditions, type FormatMix, type ResolvedDepth } from "./depth.ts";
+import { sanitizeFormatMix } from "./depth-data.ts";
 import { courseLectures, type FileForLectures } from "./lectures.ts";
 
 // ─── source pointers ─────────────────────────────────────────────────────────
@@ -77,23 +78,33 @@ export function depthTag(d: ResolvedDepth): string {
 /** The depths in one line, for the block's head. */
 const DEPTH_SCALE = "recognize < recall < apply < derive";
 
-/** How a LESSON teaches at each depth (the teacher). `derive` is the full method of the base prompt. */
+/** The lesson's ordinary check tools, as the depth rules name them. Never `explain` type "recall": that type is only
+ *  the opener on an EARLIER, learned skill (agent/tools.ts explainScopeProblem), never a check on the lesson's own. */
+export const LESSON_CHECK_TOOLS = "the lesson's check tool (`quiz`, or `explain` with type \"check\" when `explain` takes checks)";
+
+/** How a LESSON teaches at each depth (the teacher). `derive` is the full method of the base prompt. No absolute bans:
+ *  what the exam does not require is said as such, and comes in briefly when the depth is estimated or the learner
+ *  struggles (owner: over-teach rather than under-teach). */
 export const LESSON_DEPTH_RULES: Record<Depth, string> = {
 	derive:
 		"DERIVE: the full method above. Build from the unconditional truths and let the learner discover each step (the planning section's minimal tree, every step checked). The final problem asks them to derive, prove or explain why, the way the class's exams do.",
 	apply:
-		"APPLY: teach the class's method for USING it, directly, not its derivation. (1) The cue: when this method applies and how to tell such a task. (2) ONE worked example from the class's own material (a lecture example, a homework or past-exam item), in the class's notation, each step with its reason in a line. (3) The learner solves one themselves. Teach prerequisites only as far as this problem needs them. The plan is that short path (cue, worked example, their solve, then a second case if the first was shaky), not a first-principles tree. The final problem is a fresh task of the kind the exams set, solved by the method.",
+		"APPLY: teach the class's method for USING it, directly. (1) The cue: when this method applies and how to tell such a task. (2) ONE worked example from the class's own material (a lecture example, a homework or past-exam item), in the class's notation, each step with its reason in a line. (3) The learner solves one themselves. Teach prerequisites only as far as this problem needs them. The plan is that short path (cue, worked example, their solve, then a second case if the first was shaky), not a first-principles tree. The exam does not require the derivation: include the why briefly when the depth is estimated or the learner struggles. The final problem is a fresh task of the kind the exams set, solved by the method.",
 	recall:
-		"RECALL: the learner must state it from memory (a definition, formula, fact, list or name). Chunk it into small pieces, give each a memory hook (a picture, a contrast with its neighbour, a mnemonic, where it shows up in the class), and run quick retrieval checks (`explain` with type \"recall\") with something else in between, each in a fresh wording. No derivations. The final problem asks them to state or write it out unaided, from a fresh cue.",
+		`RECALL: the learner must state it from memory (a definition, formula, fact, list or name). Chunk it into small pieces, give each a memory hook (a picture, a contrast with its neighbour, a mnemonic, where it shows up in the class), and run quick retrieval checks with ${LESSON_CHECK_TOOLS} at level "recall", with something else in between, each in a fresh wording. Never type "recall" for them: that type is only the opener on an earlier skill. The exam does not require a derivation: give where it comes from in a line or two when the depth is estimated or the learner struggles, since a fact with its reason sticks. The final problem asks them to state or write it out unaided, from a fresh cue.`,
 	recognize:
-		"RECOGNIZE: the learner must tell what it is when they meet it. Teach what it is and how to tell it apart from its neighbours (the cue that separates them), with one example and one near-miss from the class's material, then one check. No derivations, no procedure drill. The final problem asks them to identify or pick it among close alternatives.",
+		`RECOGNIZE: the learner must tell what it is when they meet it. Teach what it is and how to tell it apart from its neighbours (the cue that separates them), with one example and one near-miss from the class's material. Check with ${LESSON_CHECK_TOOLS}: at least one check that makes them tell it apart in a fresh case (never one the text just answered), and more when they wobble. The exam does not require a procedure or a derivation: show how it is used briefly when the depth is estimated or the learner struggles. The final problem asks them to identify or pick it among close alternatives.`,
 };
 
-/** How PRACTICE and checks pose items at each depth. */
+/** How PRACTICE and checks pose items at each depth. The format mix of the class's exams (QUESTION FORMAT) decides
+ *  multiple choice versus open response at every depth. */
 export const PRACTICE_DEPTH_RULES: Record<Depth, string> = {
-	recognize: "recognize: items that make them tell it apart (which concept, case or method applies here, and why not the neighbour); multiple choice suits this. Never ask them to compute or derive it.",
-	recall: "recall: items that ask them to state it from memory (the definition, formula, fact or list) from a fresh cue that does not give it away. No derivations, no long computations.",
-	apply: "apply: exam-style tasks solved by the method (Find, Compute, Solve, Decide and justify), with the givens printed. The derivation is not asked.",
+	recognize:
+		"recognize: items that make them tell it apart (which concept, case or method applies here, and why not the neighbour), in the exam's format mix (a recognize item can be open response: \"Which … applies here, and why?\"). The exam does not require computing or deriving it: add a short use of it when the depth is estimated or the learner struggles.",
+	recall:
+		"recall: items that ask them to state it from memory (the definition, formula, fact or list) from a fresh cue that does not give it away. The exam does not require a derivation or a long computation: add one when the depth is estimated or the learner struggles.",
+	apply:
+		"apply: exam-style tasks solved by the method (Find, Compute, Solve, Decide and justify), with the givens printed. The exam does not require the derivation: ask for the why in a line when the depth is estimated or the learner struggles.",
 	derive: "derive: tasks that ask them to derive, prove or explain why, the way the class's exams do, beside tasks that apply it.",
 };
 
@@ -111,18 +122,15 @@ const PRECEDENCE =
 
 // ─── conditions and format ───────────────────────────────────────────────────
 
-/** A stored value read defensively (the course section may get a raw record from another build): finite shares in 0-1. */
-const share = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 /** The non-empty strings of a stored list, trimmed. */
 const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.replace(/\s+/g, " ").trim()) : []);
 
-/** A format mix that says something (some share above zero), else undefined. */
+/** A format mix that says something (some share above zero), read defensively (the course section may get a raw
+ *  record from another build) and NORMALIZED to sum 1 (core/depth-data.ts sanitizeFormatMix: { open: 80, mc: 20 } reads
+ *  80% / 20%), else undefined. */
 function readFormat(f: unknown): FormatMix | undefined {
-	if (typeof f !== "object" || f === null) return undefined;
-	const raw = f as Record<string, unknown>;
-	const mix = { open: share(raw.open), mc: share(raw.mc), other: share(raw.other) };
-	return mix.open + mix.mc + mix.other > 0 ? mix : undefined;
+	return sanitizeFormatMix(f) ?? undefined;
 }
 
 /** "about 85% open response, 15% multiple choice". Shares of zero are left out. */
@@ -193,7 +201,7 @@ export interface GroundedSkill {
 
 /** The rule for reading the class's own pages before teaching or asking (spec §3). */
 const READ_RULE =
-	"Before your FIRST explanation or problem on a skill, read its pages: `material_read` on the file and pages named (or `material_search` in it), and `lecture_note_search` for that lecture's notes when you have it. Do it once per skill in this session, not again. Facts, definitions, notation and the kind of task come from the class's files, not from memory: teach and ask in the class's notation and the way its lectures do it. If the pointer does not hold the skill, search the files for it and use what you find.";
+	"When you have `material_read` / `material_search`: before your FIRST explanation or problem on a skill, read its pages: `material_read` on the file and pages named (or `material_search` in it), and `lecture_note_search` for that lecture's notes when you have it. Do it once per skill in this session, not again. Facts, definitions, notation and the kind of task come from the class's files, not from memory: teach and ask in the class's notation and the way its lectures do it. If the pointer does not hold the skill, search the files for it and use what you find.";
 
 const READ_RULE_NONE =
 	"SOURCES: no pages are linked to this session's skills yet. When you have `material_search`, search the class's files for each skill before your FIRST explanation or problem on it (once per skill in this session) and read what you find. Facts, definitions, notation and the kind of task come from the class's files, not from memory: teach and ask in the class's notation and the way its lectures do it.";

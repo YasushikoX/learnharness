@@ -35,6 +35,8 @@ import { readSketchTool } from "./sketch.ts";
 import { noteSketchRead, sketchConcludeProblems, sketchGateOf, sketchIdsOf, type SketchGate } from "../../core/sketch-gate.ts";
 import { difficultyInfo, maxSkillsFor, type Difficulty } from "../../core/difficulty.ts";
 import type { ResolvedModelSpec } from "../models.ts";
+import type { Depth } from "../../core/depth.ts";
+import { isDepth } from "../../core/depth-data.ts";
 
 
 /** The record-reading context the gates need (the plan-tools idiom). */
@@ -64,6 +66,10 @@ export interface PracticeToolContext {
 	/** The model the session runs on (owner, 2026-11-13): the practice grader's fallback when its own
 	 *  model fails (agent/practice-grade.ts). Absent → no fallback. */
 	sessionModel?: ResolvedModelSpec;
+	/** Class redesign phase 1: the session's required depth per skill, read LIVE when a problem is posed. The pose's
+	 *  result stamps each tagged skill's depth (`details.depths`: the call's own `depth`, else this), so the evidence
+	 *  carries the depth the item was asked at even after a mid-session change (core/mastery.ts stampedDepthOf). */
+	courseDepths?: () => Readonly<Record<string, Depth>>;
 }
 
 /** TURN-SCOPED GATE STATE (the BKT incident, 2026-10-05): the gates used
@@ -143,6 +149,19 @@ export const courseProblemInputObject = Type.Object({
 	),
 });
 
+/** The depth a course problem is asked at, per tagged skill, as its result's details (class redesign phase 1): the
+ *  call's own `depth` for every tag, else each tag's live required depth. Nothing when there is nothing to stamp. */
+function depthStamp(input: { skills?: unknown; depth?: unknown }, courseDepths: PracticeToolContext["courseDepths"]): { details: { depths: Record<string, Depth> } } | Record<string, never> {
+	const tags = Array.isArray(input.skills) ? input.skills.filter((s): s is string => typeof s === "string") : [];
+	const live = !isDepth(input.depth) ? (courseDepths?.() ?? {}) : {};
+	const depths: Record<string, Depth> = {};
+	for (const id of tags) {
+		const d = isDepth(input.depth) ? input.depth : live[id];
+		if (d) depths[id] = d;
+	}
+	return Object.keys(depths).length > 0 ? { details: { depths } } : {};
+}
+
 /** A skill reference → its id: an exact id, else a case-insensitive name. */
 function resolveSkillId(ref: string, skills: ReadonlyArray<{ id: string; name: string }>): string | null {
 	const trimmed = ref.trim();
@@ -156,6 +175,7 @@ export function problemTool(
 	graphNodes?: PracticeToolContext["graphNodes"],
 	courseSkills?: PracticeToolContext["courseSkills"],
 	difficulty?: PracticeToolContext["difficulty"],
+	courseDepths?: PracticeToolContext["courseDepths"],
 ): AgentTool<typeof problemInputObject> {
 	const parameters = courseSkills ? courseProblemInputObject : problemInputObject;
 	return {
@@ -194,7 +214,9 @@ export function problemTool(
 			return { ...(healed as Record<string, unknown>), target: normalized } as never;
 		},
 		execute: async (_toolCallId, input) => {
-			return admitPracticeProblem(gate, input, graphNodes, "problem", { courseSkills, difficulty }) ?? problemResult();
+			const refused = admitPracticeProblem(gate, input, graphNodes, "problem", { courseSkills, difficulty });
+			if (refused) return refused;
+			return { ...problemResult(), ...(courseSkills ? depthStamp(input as { skills?: unknown; depth?: unknown }, courseDepths) : {}) };
 		},
 	};
 }
@@ -375,7 +397,7 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 	// keep their own (target-normalizing) prepareArguments as the composed
 	// inner pass; the double heal is idempotent by construction.
 	return healToolRecord({
-		problem: problemTool(gate, ctx.graphNodes, ctx.courseSkills, ctx.difficulty),
+		problem: problemTool(gate, ctx.graphNodes, ctx.courseSkills, ctx.difficulty, ctx.courseDepths),
 		conclude: concludeTool(gate),
 		// The tutor's transcription of the learner's handwriting (Android
 		// plan M2) — sketches are named from the record, fresh per call; a

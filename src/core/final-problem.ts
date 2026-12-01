@@ -76,7 +76,7 @@ export function finishGateProblem(history: readonly unknown[], toolName: string,
 }
 
 export const FINISH_GATE_REASON_NONE =
-	"Refused: a lesson finishes only after ONE final problem. Pose it now with `explain` and type \"final\": a fresh case that takes the whole skill, " +
+	"Refused: a lesson finishes only after ONE final problem. Pose it now with `explain` and type \"final\": a fresh case that takes the whole skill (when the course section names a REQUIRED DEPTH, asking at that depth), " +
 	"with no hint in its lead. Call `finish_lesson` again after the learner has answered it.";
 
 export const FINISH_GATE_REASON_DONT_KNOW =

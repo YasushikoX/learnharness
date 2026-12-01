@@ -37,12 +37,21 @@ export const PACES: readonly PaceInfo[] = [
 export const DEFAULT_PACE: Pace = "thorough";
 
 /** Class redesign phase 1 (2026-11-30): a session started from a class defaults to Efficient: a class studies for its
- *  exams, not every idea at full depth. The learner's explicit pick (the Learn dialog) and the class's own pace win. */
+ *  exams, not every idea at full depth. The learner's explicit picks win (the Learn dialog, the class's own pace, a
+ *  default pace they SAVED in Settings). */
 export const CLASS_DEFAULT_PACE: Pace = "efficient";
 
-/** A class session's pace at birth: the learner's pick, else the class's pace, else CLASS_DEFAULT_PACE. Pure. */
-export function classSessionPace(pick: Pace | undefined, coursePace: Pace | undefined): Pace {
-	return (isPace(pick) ? pick : undefined) ?? (isPace(coursePace) ? coursePace : undefined) ?? CLASS_DEFAULT_PACE;
+/** What a class with no pace of its own starts at: the default pace the learner explicitly saved (Settings → General,
+ *  the new-session panel: `general.pace` in the stored record, absent until they pick one), else CLASS_DEFAULT_PACE.
+ *  Pure. */
+export function classDefaultPace(savedGlobal: unknown): Pace {
+	return isPace(savedGlobal) ? savedGlobal : CLASS_DEFAULT_PACE;
+}
+
+/** A class session's pace at birth: the Learn dialog's pick, else the class's pace, else an explicitly saved global
+ *  default, else CLASS_DEFAULT_PACE (Efficient). Pure. */
+export function classSessionPace(pick: Pace | undefined, coursePace: Pace | undefined, savedGlobal?: unknown): Pace {
+	return (isPace(pick) ? pick : undefined) ?? (isPace(coursePace) ? coursePace : undefined) ?? classDefaultPace(savedGlobal);
 }
 
 /** The most characters a time note may hold. */

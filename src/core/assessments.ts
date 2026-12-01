@@ -68,8 +68,12 @@ export interface Assessment {
 	/** Class redesign phase 1 (core/depth.ts): sparse per-skill depth overrides for THIS assessment ("recall on the
 	 *  quiz, derive on the final"). */
 	skillDepths?: SkillDepths;
-	/** Class redesign phase 1: how this assessment is sat (aids, given formulas, minutes, show work, format mix). */
-	conditions?: ExamConditions;
+	/** Class redesign phase 1: how this assessment is sat (aids, given formulas, minutes, show work, format mix).
+	 *
+	 *  CLEAR SENTINELS (sync): an older build rebuilds assessments from a field allowlist and drops both fields, so a
+	 *  missing field reads as "unchanged" in a sync (core/sync-merge.ts). An explicit clear is stored: `skillDepths: {}`
+	 *  (no overrides any more) and `conditions: null` (none of its own: the class-wide ones apply). */
+	conditions?: ExamConditions | null;
 }
 
 /** A deleted item: kept in the list so the deletion survives a sync. */
@@ -162,8 +166,9 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 	const source: AssessmentSource = raw.source === "syllabus" || raw.source === "chat" ? raw.source : "manual";
 	const cite = cleanLine(raw.cite, CITE_MAX);
 	// class redesign phase 1: the sparse depth overrides and how it is sat (core/depth-data.ts)
+	// (an empty map and a null are explicit clears, kept so the clear syncs past an older build's copy; see Assessment)
 	const skillDepths = sanitizeSkillDepths(raw.skillDepths);
-	const conditions = sanitizeExamConditions(raw.conditions);
+	const conditions = raw.conditions === null ? null : sanitizeExamConditions(raw.conditions);
 	return {
 		id: raw.id,
 		kind,
@@ -175,8 +180,8 @@ export function sanitizeAssessment(raw: unknown): Assessment | null {
 		source,
 		updatedAt: raw.updatedAt,
 		...(cite ? { cite } : {}),
-		...(Object.keys(skillDepths).length > 0 ? { skillDepths } : {}),
-		...(conditions ? { conditions } : {}),
+		...(Object.keys(skillDepths).length > 0 || isObj(raw.skillDepths) ? { skillDepths } : {}),
+		...(conditions || raw.conditions === null ? { conditions } : {}),
 	};
 }
 

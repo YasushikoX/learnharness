@@ -19,6 +19,28 @@ import {
 } from "../src/core/depth-prompts.ts";
 import { DEPTHS, type Depth, type ExamConditions, type ResolvedDepth } from "../src/core/depth.ts";
 import { difficultySection } from "../src/core/difficulty.ts";
+import { LESSON_CHECK_TOOLS } from "../src/core/depth-prompts.ts";
+import { levelField } from "../src/core/question-quality.ts";
+import { explainScopeProblem } from "../src/agent/tools.ts";
+import fs from "node:fs";
+
+describe("the base prompts and tools defer to REQUIRED DEPTH (CR1 review, finding 6)", () => {
+	const read = (p: string) => fs.readFileSync(new URL(`../src/agent/prompts/${p}`, import.meta.url), "utf8");
+	it("short sessions: imperative tasks at apply/derive; recognize contrasts neighbours, open response when the exam is", () => {
+		const text = read("practice/30-short-sessions.md");
+		assert.match(text, /At apply and derive depth that is an imperative task/);
+		assert.match(text, /A recognize item is the exception: telling a concept, case or method from its neighbour IS the task/);
+		assert.match(text, /open response \("Which … applies here, and why\?"\) when the exam is mostly open response/);
+	});
+	it("question principles: the first question is at apply unless a REQUIRED DEPTH says otherwise", () => {
+		assert.match(read("teacher/30-question-principles.md"), /at apply, not recall, unless the course section names a REQUIRED DEPTH/);
+	});
+	it("the explain tool's final problem takes the skill at the REQUIRED DEPTH when one is named", () => {
+		const src = fs.readFileSync(new URL("../src/agent/tools.ts", import.meta.url), "utf8");
+		assert.match(src, /one unaided problem taking the whole skill \(when the course section names a REQUIRED DEPTH, asking at that depth\)/);
+		assert.match(src, /A final problem is the exception: it takes the whole skill \(when the course section names a REQUIRED DEPTH, asking at that depth\)/);
+	});
+});
 
 const sk = (id: string, extra: Partial<SessionSkill> = {}): SessionSkill => ({
 	id,
@@ -57,8 +79,39 @@ describe("a lesson's section by depth", () => {
 	it("the depth rules say what the spec asks", () => {
 		assert.match(LESSON_DEPTH_RULES.derive, /full method/);
 		assert.match(LESSON_DEPTH_RULES.apply, /cue[\s\S]*ONE worked example from the class's own material[\s\S]*learner solves one[\s\S]*prerequisites only as far as this problem needs/);
-		assert.match(LESSON_DEPTH_RULES.recall, /memory hook[\s\S]*retrieval checks[\s\S]*No derivations/);
-		assert.match(LESSON_DEPTH_RULES.recognize, /tell it apart from its neighbours[\s\S]*one check/);
+		assert.match(LESSON_DEPTH_RULES.recall, /memory hook[\s\S]*retrieval checks[\s\S]*does not require a derivation/);
+		assert.match(LESSON_DEPTH_RULES.recognize, /tell it apart from its neighbours[\s\S]*at least one check[\s\S]*more when they wobble/);
+	});
+
+	it("every tool call a depth rule names is one the lesson's tools accept (CR1 review, finding 1)", () => {
+		const levels = new Set((levelField as { anyOf: Array<{ const: string }> }).anyOf.map((l) => l.const));
+		const named = (rule: string) => ({
+			explainTypes: [...rule.matchAll(/`explain` with type "(\w+)"/g)].map((m) => m[1]!),
+			levels: [...rule.matchAll(/at level "(\w+)"/g)].map((m) => m[1]!),
+			tools: [...rule.matchAll(/`(\w+)`/g)].map((m) => m[1]!),
+		});
+		for (const d of DEPTHS) {
+			const { explainTypes, levels: lv, tools } = named(LESSON_DEPTH_RULES[d]);
+			// a lesson with checks ("all") and one with no learned prerequisite (no openers): what these rules run into
+			for (const type of explainTypes) assert.equal(explainScopeProblem("all", type, undefined, []), null, `${d}: explain type ${type}`);
+			for (const l of lv) assert.ok(levels.has(l), `${d}: level ${l}`);
+			for (const t of tools) assert.ok(["quiz", "explain"].includes(t), `${d}: names ${t}`);
+			// a multiple-choice lesson ("finalOnly"): `explain` takes no checks there, so a rule that checks also names `quiz`
+			if (explainTypes.some((t) => explainScopeProblem("finalOnly", t, undefined, []) !== null)) assert.ok(tools.includes("quiz"), `${d}: offers quiz`);
+		}
+		assert.doesNotMatch(LESSON_CHECK_TOOLS, /type \\?"recall"/);
+		assert.match(LESSON_DEPTH_RULES.recall, /Never type "recall" for them/);
+	});
+
+	it("no absolute bans that under-teach: what the exam does not require comes in when estimated or struggling (finding 6)", () => {
+		for (const rule of [...Object.values(LESSON_DEPTH_RULES), ...Object.values(PRACTICE_DEPTH_RULES)]) {
+			assert.doesNotMatch(rule, /Never ask them to compute|is not asked|No derivations|suits this|then one check/, rule.slice(0, 40));
+		}
+		for (const d of ["recognize", "recall", "apply"] as const) {
+			assert.match(LESSON_DEPTH_RULES[d], /The exam does not require[\s\S]*when the depth is estimated or the learner struggles/, d);
+			assert.match(PRACTICE_DEPTH_RULES[d], /The exam does not require[\s\S]*when the depth is estimated or the learner struggles/, d);
+		}
+		assert.match(PRACTICE_DEPTH_RULES.recognize, /in the exam's format mix/);
 	});
 
 	it("an estimated depth, or a struggle, leans deeper (owner rule)", () => {
@@ -82,7 +135,7 @@ describe("a lesson's section by depth", () => {
 	it("source pointers are listed with the rule to read them first, once per skill", () => {
 		const text = coursePromptSection("learn", "Calc", [sk("sk_a", { depth: at("apply"), sources: SOURCES })]);
 		assert.match(text, /SOURCES for SK_A: the skill map cites "Lecture 3 slides p\. 4-7" · lecture "Lecture 3: Limits" \(files: mat_1 "L3\.pdf"\)\./);
-		assert.match(text, /Before your FIRST explanation or problem on a skill, read its pages: `material_read`[\s\S]*`lecture_note_search`[\s\S]*once per skill in this session/);
+		assert.match(text, /When you have `material_read` \/ `material_search`: before your FIRST explanation or problem on a skill, read its pages: `material_read`[\s\S]*`lecture_note_search`[\s\S]*once per skill in this session/, "guarded like the none-variant (finding 9)");
 		assert.match(text, /notation and the kind of task come from the class's files, not from memory/);
 	});
 
@@ -157,6 +210,14 @@ describe("the pieces", () => {
 		assert.equal(formatMixText({ open: 0, mc: 0 }), "about 85% open response, 15% multiple choice");
 		assert.equal(formatMixText({ open: 0.5, mc: 0.25, other: 0.25 }), "about 50% open response, 25% multiple choice, 25% other formats");
 		assert.equal(conditionsText({ source: "learner", updatedAt: "t", showWork: false }), "the answer alone is marked");
+	});
+
+	it("format shares are normalized, never clamped one by one (finding 10)", () => {
+		assert.equal(formatMixText({ open: 80, mc: 20 }), "about 80% open response, 20% multiple choice");
+		assert.equal(formatMixText({ open: 0.7, mc: 0.7 }), "about 50% open response, 50% multiple choice");
+		const lines = conditionsBlock("practice", { ...COND, format: { open: 20, mc: 80 } }).join("\n");
+		assert.match(lines, /about 20% open response, 80% multiple choice/);
+		assert.match(lines, /Pose mostly multiple-choice items/);
 	});
 
 	it("sourcesText with nothing says to search", () => {

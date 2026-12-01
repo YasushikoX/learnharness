@@ -161,6 +161,13 @@ describe("the lesson grade hook", () => {
 		assert.deepEqual(seen.session, sessionModel);
 	});
 
+	it("keeps what finish_lesson stamped (its live depths) beside the grade: the hook's details replace the call's (CR1 review, finding 2)", async () => {
+		installPracticeGrader(async () => ({ grades: [{ skill: "sk_a", grade: "good" }] }));
+		const ctx = callOf(messages());
+		const stamped = { ...ctx, result: { content: [], details: { depths: { sk_a: "recognize" } } } } as unknown as AfterToolCallContext;
+		assert.deepEqual(await lessonGradeHook({ skill })(stamped), { details: { depths: { sk_a: "recognize" }, grades: [{ skill: "sk_a", grade: "good" }] } });
+	});
+
 	it("again turns the finish back: an error result telling the teacher to repair and pose a new final problem", async () => {
 		installPracticeGrader(async () => ({ grades: [{ skill: "sk_a", grade: "again" }] }));
 		const out = await lessonGradeHook({ skill })(callOf(messages()));

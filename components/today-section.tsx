@@ -105,7 +105,7 @@ export function useStartReview() {
 		if (busy) return;
 		setBusy(true);
 		try {
-			const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "review" }) });
+			const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() }, body: JSON.stringify({ mode: "review" }) });
 			if (!res.ok) {
 				router.push(`/course/${courseId}`);
 				return;

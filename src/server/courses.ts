@@ -107,7 +107,7 @@ import {
 	type ConceptIdReader,
 } from "./course-coverage.ts";
 import { stampNewSession, titleFromPrompt } from "./chats.ts";
-import { abortAssessmentFind, allSelfReports, stampAfter, upcomingView } from "./assessments.ts";
+import { abortAssessmentFind, allSelfReports, learnerTimeZone, stampAfter, upcomingView } from "./assessments.ts";
 import { assessmentCovers, assessmentWhen, boundAssessments, countdownAssessment, courseAssessments, focusSkills, isTombstone, isUpcoming, LEGACY_ITEM_ID, liveSelfReports, nextAssessment, readAssessmentEntries, sortAssessments, targetDateFor, upsertEntry, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { resolveDepth, type Depth, type ExamConditions, type ResolvedDepth } from "../core/depth.ts";
 import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
@@ -528,11 +528,14 @@ export function graphSkillLayer(): GraphSkillLayer | undefined {
  *  class's position, what the learner has learned of it, and the next assessment's readiness. Null before a skill map. */
 // ─── depth and exam conditions (class redesign phase 1) ─────────────────────
 
-/** The assessment a session works toward: the nearest upcoming dated one whose MAPPED scope holds one of its skills (an
- *  assessment whose scope is not mapped is nobody's target). Undefined when none. */
-export function sessionTargetOf(course: CourseRecord, skillIds: readonly string[], now: number, timeZone?: string): (Assessment & { date: string }) | undefined {
-	const list = courseAssessments(course).filter((a): a is Assessment & { date: string } => isUpcoming(a, now, timeZone) && skillIds.some((id) => assessmentCovers(a, id)));
-	return sortAssessments(list)[0] as (Assessment & { date: string }) | undefined;
+/** The assessment a session works toward: the nearest upcoming dated one (today and later in `timeZone`, the learner's)
+ *  whose MAPPED scope holds one of its skills; with none, an UNDATED one whose mapped scope holds one ("Final exam, date
+ *  TBA": its depth overrides and conditions still apply; the first in list order). A past one, and one whose scope is not
+ *  mapped, is nobody's target. Undefined when none. */
+export function sessionTargetOf(course: CourseRecord, skillIds: readonly string[], now: number, timeZone?: string): Assessment | undefined {
+	const covering = courseAssessments(course).filter((a) => skillIds.some((id) => assessmentCovers(a, id)));
+	const dated = sortAssessments(covering.filter((a) => isUpcoming(a, now, timeZone)))[0];
+	return dated ?? covering.find((a) => a.date === undefined);
 }
 
 /** Each skill's required depth for a session: the target's override when the target covers the skill, else the
@@ -542,9 +545,21 @@ export function sessionDepthsOf(course: CourseRecord, skillIds: readonly string[
 	return new Map(skillIds.map((id) => [id, resolveDepth(overlay, id, target && assessmentCovers(target, id) ? target : undefined)]));
 }
 
+/** A running session's required depth per skill, read NOW (the course record as it is at this moment): what its
+ *  finish_lesson and problem results stamp, so a depth changed mid-session tags the evidence asked after it. Empty for
+ *  the placement test (it measures at its own depths), Ask, or an unknown chat or class. */
+export function liveSessionDepths(chatId: string): Record<string, Depth> {
+	const link = stores.chatStore.getChat(chatId)?.course;
+	if (!link || link.mode === "placement" || link.mode === "ask") return {};
+	const course = stores.courseStore.getCourse(link.courseId);
+	if (!course) return {};
+	const depths = sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now(), learnerTimeZone(chatId)));
+	return Object.fromEntries([...depths].map(([id, d]) => [id, d.depth]));
+}
+
 /** The conditions a session is told: its target's own, else the class-wide ones; undefined when neither is set. */
 export function sessionConditionsOf(course: CourseRecord, target: Assessment | undefined): ExamConditions | undefined {
-	return target?.conditions ?? sanitizeExamConditions(course.examConditions) ?? undefined;
+	return target?.conditions ?? sanitizeExamConditions(course.examConditions) ?? undefined; // null: cleared, the class's apply
 }
 
 /** Each skill's depthShown (core/mastery.ts) over every class's evidence: a skill is shared, and so is what it showed. */
@@ -1080,7 +1095,9 @@ async function runWeigh(courseId: string, controller: AbortController, snapshot?
 			const profile = profiles.get(a.id);
 			if (!profile) return a;
 			const stamp = stampAfter(a.updatedAt);
-			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, fresh.skills, stamp);
+			// an override map the run empties is written as an explicit clear ({}), so it syncs past an older build's copy
+			// that lacks the field (core/sync-merge.ts mergeAssessmentDepths)
+			const skillDepths = mergeWeighedDepths(a.skillDepths, profile.skillDepths, fresh.skills, stamp) ?? (a.skillDepths && Object.keys(a.skillDepths).length > 0 ? {} : a.skillDepths);
 			const conditions = weighedConditions(a.conditions, profile.conditions, stamp);
 			if ((a.conditions?.source === "learner" || isDeepStrictEqual(conditions, a.conditions)) && isDeepStrictEqual(skillDepths, a.skillDepths)) return a;
 			return { ...a, skillDepths, conditions, updatedAt: stamp };
@@ -1141,11 +1158,17 @@ export function startCourseDraft(courseId: string, feedback?: string, opts: { re
 	const controller = new AbortController();
 	draftRuns().set(courseId, controller);
 	const updated = stores.courseStore.updateCourse(courseId, { status: "drafting", error: undefined })!;
-	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request).finally(() => {
-		draftRuns().delete(courseId);
-		// class redesign phase 1: the map activates as soon as the draft lands
-		autoActivateDraft(courseId);
-	});
+	void runDraft(courseId, changeRequest || undefined, controller, changeRequest ? undefined : request)
+		.catch((error: unknown) => {
+			console.error(`[course ${courseId}] could not settle the draft:`, error);
+			return false;
+		})
+		.then((landed) => {
+			draftRuns().delete(courseId);
+			// class redesign phase 1: the map activates as soon as a NEW draft lands. A failed or stopped run leaves the
+			// draft it was asked to replace pending, with its error showing (autoActivateDraft skips a draft with an error)
+			if (landed) autoActivateDraft(courseId);
+		});
 	return { ok: true, value: updated };
 }
 
@@ -1168,6 +1191,9 @@ function autoTried(): Set<string> {
 export function autoActivateDraft(courseId: string): CourseRecord | null {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course || !course.draft || draftRuns().has(courseId) || course.status === "drafting") return course;
+	// a re-draft that failed or was interrupted left this draft with its error: the learner asked to replace it, so it is
+	// theirs to retry or approve, never activated behind the error (a draft that lands clears the error)
+	if (course.error) return course;
 	const key = `${courseId}:${typeof course.draft.createdAt === "string" ? course.draft.createdAt : ""}`;
 	if (autoTried().has(key)) return course;
 	const approved = approveCourse(courseId);
@@ -1177,7 +1203,8 @@ export function autoActivateDraft(courseId: string): CourseRecord | null {
 	return stores.courseStore.getCourse(courseId);
 }
 
-async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string): Promise<void> {
+/** Resolves true only when a NEW draft landed on the record (what auto-activation waits for). */
+async function runDraft(courseId: string, feedback: string | undefined, controller: AbortController, request?: string): Promise<boolean> {
 	const startedAt = Date.now();
 	const steps: ReturnType<typeof callUsage>[] = [];
 	let model = "unknown";
@@ -1192,11 +1219,11 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 	try {
 		await waitForMaterials(courseId);
 		const course = stores.courseStore.getCourse(courseId);
-		if (!course || controller.signal.aborted) return;
+		if (!course || controller.signal.aborted) return false;
 		const spec = resolveRoleSpec("coursePlanner", stores.settingsStore.readSettings());
 		if (!spec) {
-			settle({ status: course.skills.length > 0 ? "active" : "error", error: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
-			return;
+			settle({ status: course.skills.length > 0 ? "active" : course.draft ? "draft" : "error", error: "No model is configured for the class planner (Settings → Agent: the strong slot or a Class planner override)" });
+			return false;
 		}
 		const materials = listMaterials(courseId);
 		const materialsSection = `<curriculum>\n${materials
@@ -1260,14 +1287,17 @@ async function runDraft(courseId: string, feedback: string | undefined, controll
 			...(coverage ? { coverage } : {}),
 		};
 		const fresh = stores.courseStore.getCourse(courseId);
-		settle({ status: (fresh?.skills.length ?? 0) > 0 ? "active" : "draft", draft, error: undefined });
+		if (!fresh) return false; // deleted mid-run
+		settle({ status: fresh.skills.length > 0 ? "active" : "draft", draft, error: undefined });
+		return true;
 	} catch (err) {
-		if (controller.signal.aborted) return;
+		if (controller.signal.aborted) return false;
 		const current = stores.courseStore.getCourse(courseId);
 		settle({
 			status: (current?.skills.length ?? 0) > 0 ? "active" : current?.draft ? "draft" : "error",
 			error: err instanceof Error ? err.message : String(err),
 		});
+		return false;
 	}
 }
 
@@ -1464,6 +1494,9 @@ export function createCourseSession(
 	skillIds?: readonly string[],
 	/** A placement RETEST (2026-11-16): only skills not learned yet or learned and due or fading before the exam. */
 	retest = false,
+	/** The learner's time zone (the request's X-LH-Time-Zone): which assessment is still upcoming today (class redesign
+	 *  phase 1, the session's target). Absent: the machine's. */
+	timeZone?: string,
 ): Result<{ id: string; title: string; prompt: string }> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
@@ -1525,7 +1558,7 @@ export function createCourseSession(
 	const placementPriorities = placementWeights ? priorities(ids, (id) => ctx.skills.get(id)?.requires ?? [], placementWeights) : undefined;
 	// class redesign phase 1: each skill's required depth for the session's target (the placement test measures, at its
 	// own depths), and the target's conditions
-	const target = mode === "placement" ? undefined : sessionTargetOf(course, ids, ctx.now);
+	const target = mode === "placement" ? undefined : sessionTargetOf(course, ids, ctx.now, timeZone);
 	const depths = mode === "placement" ? new Map<string, ResolvedDepth>() : sessionDepthsOf(course, ids, target);
 	const conditions = mode === "placement" ? undefined : sessionConditionsOf(course, target);
 	const skills = ids.map((id) => {
@@ -1555,9 +1588,9 @@ export function createCourseSession(
 	// Learn and the placement test are conversation sessions (the teacher;
 	// the placement tester); practice and review are practice sessions.
 	const chat = stores.chatStore.createChat(title, mode === "learn" || mode === "placement" ? undefined : "practice", link);
-	// pace: the dialog's pick, else the course's own, else the class default (class redesign phase 1: efficient; the app's
-	// global default is for sessions outside a class)
-	const sessionPace = classSessionPace(pace, course.pace);
+	// pace: the dialog's pick, else the course's own, else a global default the learner explicitly saved (the stored
+	// record, not the factory value), else the class default (class redesign phase 1: efficient)
+	const sessionPace = classSessionPace(pace, course.pace, stores.settingsStore.readSettings()?.general?.pace);
 	// WP11: the class's own practice difficulty (absent: the global default), and its teaching notes, frozen at birth
 	const sessionDifficulty = mode === "practice" || mode === "review" || mode === "check" ? course.difficulty : undefined;
 	const classNotes = classNotesBirth(course, mode);
@@ -1643,7 +1676,7 @@ export function courseSessionSkillNames(chatId: string): { courseId: string; ski
 	const all = allSkills(nodeIds);
 	const course = stores.courseStore.getCourse(link.courseId);
 	// the same required depth the session's course section names (its target assessment's, else the class's)
-	const depths = course ? sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now())) : undefined;
+	const depths = course ? sessionDepthsOf(course, link.skillIds, sessionTargetOf(course, link.skillIds, Date.now(), learnerTimeZone(chatId))) : undefined;
 	const skills = link.skillIds.filter((id) => all.has(id)).map((id) => ({ id, name: all.get(id)!.name, ...(depths?.get(id) ? { depth: depths.get(id)!.depth } : {}) }));
 	return { courseId: link.courseId, skills };
 }
@@ -1676,6 +1709,9 @@ export function courseForTurn(
 	/** WP5: reads a question's tags against the class's items (core/coverage-ledger.ts resolveConceptId); a tag it does
 	 *  not know is counted as unknown in the turn timeline. */
 	conceptIds?: ConceptIdReader;
+	/** Class redesign phase 1: the session's required depth per skill, read live when called (liveSessionDepths): what
+	 *  finish_lesson and `problem` stamp on their results. Absent for the placement test. */
+	depths?: () => Record<string, Depth>;
 } | undefined {
 	const link = stores.chatStore.getChat(chatId)?.course;
 	if (!link) return undefined;
@@ -1688,7 +1724,7 @@ export function courseForTurn(
 	const placementPriorities = link.mode === "placement" ? priorities(link.skillIds, (id) => ctx.skills.get(id)?.requires ?? [], weights) : undefined;
 	// class redesign phase 1: each skill's required depth and the target's conditions, read fresh every turn (a depth the
 	// learner changes reaches the running session, as the exam line does); the placement test measures at its own depths
-	const target = course && link.mode !== "placement" ? sessionTargetOf(course, link.skillIds, ctx.now) : undefined;
+	const target = course && link.mode !== "placement" ? sessionTargetOf(course, link.skillIds, ctx.now, learnerTimeZone(chatId)) : undefined;
 	const depths = course && link.mode !== "placement" ? sessionDepthsOf(course, link.skillIds, target) : new Map<string, ResolvedDepth>();
 	const conditions = course && link.mode !== "placement" ? sessionConditionsOf(course, target) : undefined;
 	// the course section's one source of truth for the conditions: the target's own, else the class's, else (absent)
@@ -1748,7 +1784,8 @@ export function courseForTurn(
 	const openerSkills = link.mode === "learn" && skills[0]
 		? (ctx.skills.get(skills[0].id)?.requires ?? []).filter((r) => ctx.skillStates.has(r) && ctx.skills.has(r)).map((r) => ({ id: r, name: ctx.skills.get(r)!.name }))
 		: [];
-	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts };
+	const liveDepths = () => liveSessionDepths(chatId);
+	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts, depths: liveDepths };
 	const tags = skills.map((s) => ({ id: s.id, name: s.name }));
 	if (link.mode === "placement") {
 		const placementSkills: PlacementSkillInfo[] = skills.map((s) => ({
@@ -1759,5 +1796,5 @@ export function courseForTurn(
 		}));
 		return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, placementSkills };
 	}
-	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts };
+	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts, depths: liveDepths };
 }

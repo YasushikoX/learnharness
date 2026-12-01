@@ -985,7 +985,7 @@ export async function handleChatInput(
 							? {}
 							: course.mode === "learn"
 							? teaching
-								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore }), ...noteTools] }
+								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore, ...(course.depths ? { depths: course.depths } : {}) }), ...noteTools] }
 								: noteTools.length > 0 ? { tools: noteTools } : {}
 							: {
 									tools: [
@@ -1057,6 +1057,8 @@ export async function handleChatInput(
 						// COURSE SESSIONS (docs/courses.md §1.4): the problem tool
 						// tags the session's skills — the boxes' evidence.
 						...(course?.skills ? { courseSkills: course.skills } : {}),
+						// class redesign phase 1: each skill's live required depth, stamped on every pose's result
+						...(course?.depths ? { courseDepths: course.depths } : {}),
 						// The session's problem difficulty (fork addition, 2026-11-07): caps the skills a problem tags.
 						difficulty: resolveDifficulty(record.settings),
 						// The session's own model (owner, 2026-11-13): the practice grader's fallback when its model fails.

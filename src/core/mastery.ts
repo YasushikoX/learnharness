@@ -241,8 +241,9 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 		const graded = graderRan ? gradesOf(details!.grades) : new Map<string, Grade>();
 		const own = link.skillIds.map((skillId) => {
 			const grade = graded.get(skillId) ?? (graderRan ? ("hard" as const) : undefined);
-			// class redesign phase 1: the lesson's depth, frozen on the link at its start (absent: legacy, read as derive)
-			const depth = link.depths?.[skillId];
+			// class redesign phase 1: the lesson's depth: the one finish_lesson stamped when it ran (a depth the learner
+			// changed mid-session included), else the link's frozen at its start, else (absent) legacy, read as derive
+			const depth = stampedDepthOf(details, skillId) ?? link.depths?.[skillId];
 			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}) };
 		});
 		// The lesson's recall openers (owner, 2026-11-13): a graded question on an earlier skill is a review of that skill.
@@ -323,6 +324,7 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 	let active: string[] | null = null;
 	// class redesign phase 1: the depth the active problem was posed at (its own `depth`, else the link's per skill)
 	let posedAt: Depth | undefined;
+	let posedDetails: unknown;
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "custom" && (m as LhMarkerMessage).customType === "problem-dismissed") {
@@ -338,6 +340,7 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 				const skills = args?.skills;
 				active = Array.isArray(skills) ? skills.filter((s): s is string => typeof s === "string") : [];
 				posedAt = isDepth(args?.depth) ? args.depth : undefined;
+				posedDetails = detailsOf.get(block.id);
 			} else if (block.name === PRACTICE_CONCLUDE_TOOL) {
 				const args = block.arguments as { outcome?: unknown; grades?: unknown } | undefined;
 				const outcome = args?.outcome;
@@ -350,7 +353,8 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 					const graderRan = !!details && typeof details === "object" && Array.isArray((details as { grades?: unknown }).grades);
 					for (const skillId of new Set(active)) {
 						const grade = graded.get(skillId) ?? (graderRan && outcome === "solved" ? "hard" : undefined);
-						const depth = posedAt ?? link.depths?.[skillId];
+						// the depth stamped when the problem was posed, else its own `depth`, else the link's, else legacy
+						const depth = stampedDepthOf(posedDetails, skillId) ?? posedAt ?? link.depths?.[skillId];
 						events.push({ skillId, at: assistant.timestamp, outcome: outcome as ProblemOutcome, ...(grade ? { grade } : {}), placement: link.mode === "placement", ...(isDepth(depth) ? { depth } : {}) });
 					}
 				}
@@ -362,6 +366,15 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 }
 
 // ─── the depth evidence shows (class redesign phase 1, core/depth.ts) ────────
+
+/** The depth a tool result STAMPED for one skill when it ran (`details.depths`: finish_lesson, a course `problem`): the
+ *  session's live required depth then, so a depth the learner changes mid-session tags the evidence it actually asked
+ *  at, never the one frozen at the session's start. Undefined when not stamped. Pure. */
+export function stampedDepthOf(details: unknown, skillId: string): Depth | undefined {
+	const depths = typeof details === "object" && details !== null ? (details as { depths?: unknown }).depths : undefined;
+	const d = typeof depths === "object" && depths !== null ? (depths as Record<string, unknown>)[skillId] : undefined;
+	return isDepth(d) ? d : undefined;
+}
 
 /** The depth one piece of evidence was asked at: its own tag, else the legacy reading (a finished lesson = derive, a
  *  placement answer = recognize, any other problem = apply). */

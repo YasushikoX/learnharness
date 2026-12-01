@@ -17,6 +17,7 @@ import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
 import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL, sessionFinishOf } from "../../core/course-session.ts";
+import type { Depth } from "../../core/depth.ts";
 import { explainInputBase, explainInputProblems, quizInputBase, quizInputProblems } from "../../core/question-core.ts";
 import type { PlacementProgress } from "../../core/placement-frontier.ts";
 import { figureInputProblems } from "../../core/figures/index.ts";
@@ -45,7 +46,14 @@ const finishLessonInput = Type.Object({
 	),
 });
 
-export function finishLessonTool(ctx: { chatId: string; chatStore: Pick<ChatStore, "getChat"> }): AgentTool<typeof finishLessonInput> {
+export function finishLessonTool(ctx: {
+	chatId: string;
+	chatStore: Pick<ChatStore, "getChat">;
+	/** Class redesign phase 1: the session's required depth per skill, read LIVE when the call runs. It is stamped on the
+	 *  result (`details.depths`), so the lesson's evidence is tagged with the depth it was taught at even after the
+	 *  learner changed it mid-session (core/mastery.ts stampedDepthOf). Absent: nothing is stamped. */
+	depths?: () => Readonly<Record<string, Depth>>;
+}): AgentTool<typeof finishLessonInput> {
 	return {
 		name: FINISH_LESSON_TOOL,
 		label: FINISH_LESSON_TOOL,
@@ -58,7 +66,9 @@ export function finishLessonTool(ctx: { chatId: string; chatStore: Pick<ChatStor
 		execute: serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
 			const record = ctx.chatStore.getChat(ctx.chatId);
 			if (record && sessionFinishOf(record.messages)) return "The lesson was already finished — wrap up without a new question.";
-			return "Logged: the lesson is finished and its skill now counts as learned. Wrap up in a few sentences — what they can now do, and what to practice — and pose no new question.";
+			const text = "Logged: the lesson is finished and its skill now counts as learned. Wrap up in a few sentences — what they can now do, and what to practice — and pose no new question.";
+			const depths = ctx.depths?.();
+			return depths && Object.keys(depths).length > 0 ? { text, details: { depths: { ...depths } } } : text;
 		}),
 	};
 }

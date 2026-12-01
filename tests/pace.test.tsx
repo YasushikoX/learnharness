@@ -22,7 +22,7 @@ import { createFauxCore } from "@earendil-works/pi-ai";
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pace-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
-const { DEFAULT_PACE, PACES, PACE_NOTE_MAX, isPace, normalizePaceNote, paceSection, resolvePace } = await import("../src/core/pace.ts");
+const { DEFAULT_PACE, PACES, PACE_NOTE_MAX, classSessionPace, isPace, normalizePaceNote, paceSection, resolvePace } = await import("../src/core/pace.ts");
 const { sanitizeUserSettings } = await import("../src/core/settings.ts");
 const { resolveSettings } = await import("../src/core/settings-resolution.ts");
 const { parseGeneralSettingsBody, parseSettingsBody, parsePaceNoteField } = await import("../src/server/settings-body.ts");
@@ -328,12 +328,18 @@ describe("a course's default pace and the Learn start", () => {
 		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "efficient");
 	});
 
-	it("with no course pace, a class session is Efficient: the global default is for sessions outside a class (class redesign phase 1)", () => {
+	it("with no course pace, an EXPLICITLY saved global default wins over the class default (CR1 review, finding 7)", () => {
 		writeSettings({ version: 1, general: { pace: "crash" } });
-		const { courseId, skillId } = learnableCourse("Class default");
+		const { courseId, skillId } = learnableCourse("Saved global");
 		const out = courses.createCourseSession(courseId, "learn", skillId);
 		assert.ok(out.ok);
-		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "efficient");
+		assert.equal(chatStore.getChat(out.value.id)?.settings?.pace, "crash");
+		// precedence: the dialog's pick > the class's pace > the saved global > efficient
+		assert.equal(classSessionPace("thorough", "crash", "efficient"), "thorough");
+		assert.equal(classSessionPace(undefined, "thorough", "crash"), "thorough");
+		assert.equal(classSessionPace(undefined, undefined, "crash"), "crash");
+		assert.equal(classSessionPace(undefined, undefined, undefined), "efficient");
+		assert.equal(classSessionPace(undefined, undefined, "bogus"), "efficient");
 	});
 
 	it("with no course pace and no default, a Learn session is Efficient; an explicit pick still wins", () => {
@@ -373,5 +379,10 @@ describe("the pace UI, rendered", () => {
 		const html = renderToStaticMarkup(<CoursePace courseId="c" pace="crash" onSaved={() => {}} />);
 		assert.match(html, /data-testid="course-pace-select"/);
 		assert.match(html, /<option value="crash"[^>]*selected[^>]*>Crash course<\/option>/);
+	});
+
+	it("the class pace's Default option says what it is: Efficient, or the saved global pace (CR1 review, finding 7)", () => {
+		assert.match(renderToStaticMarkup(<CoursePace courseId="c" pace={undefined} onSaved={() => {}} />), /<option value=""[^>]*>Default \(Efficient\)<\/option>/);
+		assert.match(renderToStaticMarkup(<CoursePace courseId="c" pace={undefined} globalPace="crash" onSaved={() => {}} />), /<option value=""[^>]*>Default \(Crash course\)<\/option>/);
 	});
 });

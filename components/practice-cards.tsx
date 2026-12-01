@@ -7,6 +7,7 @@ import { SketchReadingBody } from "@/components/artifacts/read-sketch-card";
 import { SketchThumbnail } from "@/components/sketch/sketch-thumbnail";
 import { gradeNoteOf, isUngraded, repairMathForDisplay, type ArtifactPartProps, type Pace, type SketchRef } from "@/src/core";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
+import { clientTimeZoneHeader } from "@/components/time-zone";
 import { StatusBadge } from "@/components/ui/status-badge";
 
 /**
@@ -327,7 +328,7 @@ function LearnSkillRow({ courseId, skills }: { courseId: string; skills: Array<{
 		try {
 			const res = await fetch(`/api/courses/${courseId}/sessions`, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() },
 				body: JSON.stringify({ mode: "learn", skillId, pace }),
 			});
 			if (!res.ok) {

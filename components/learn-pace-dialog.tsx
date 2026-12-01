@@ -2,7 +2,7 @@
 
 import { buttonVariants } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
-import { CLASS_DEFAULT_PACE, isPace, type Pace } from "@/src/core";
+import { classDefaultPace, isPace, type Pace } from "@/src/core";
 import { useBackdropDismiss } from "@/components/backdrop-dismiss";
 import { PaceRadios } from "@/components/session-setup";
 import { useInteractionLayer } from "./interaction-layers";
@@ -12,8 +12,8 @@ import { useInteractionLayer } from "./interaction-layers";
  * the course page's Learn / Learn again buttons and the chat's "Learn <skill>"
  * buttons open it before the session exists. The pick is for THIS session only:
  * it never changes the course's default or the global one. It starts on the
- * course's pace, else the class default (class redesign phase 1: Efficient,
- * core/pace.ts CLASS_DEFAULT_PACE; the global default is for sessions outside a class).
+ * course's pace, else a default pace the learner saved in Settings, else the class default (class redesign phase 1:
+ * Efficient; core/pace.ts classSessionPace, the server's own order).
  * No time note here: the note lives on the course page.
  */
 
@@ -86,13 +86,18 @@ export function LearnPaceDialog({
 
 	useEffect(() => {
 		let alive = true;
-		void fetch(`/api/courses/${courseId}`)
+		const course = fetch(`/api/courses/${courseId}`)
 			.then((r) => r.json() as Promise<{ course?: { pace?: unknown } }>)
 			.then((b) => (isPace(b.course?.pace) ? b.course.pace : undefined))
-			.catch(() => undefined)
-			.then((c) => {
-				if (alive) setPace((current) => current ?? c ?? CLASS_DEFAULT_PACE);
-			});
+			.catch(() => undefined);
+		// the stored record: `general.pace` only when the learner saved one (absent keys are the factory default)
+		const general = fetch("/api/settings")
+			.then((r) => r.json() as Promise<{ settings: { general?: { pace?: unknown } } | null }>)
+			.then((b) => b.settings?.general?.pace)
+			.catch(() => undefined);
+		void Promise.all([course, general]).then(([c, g]) => {
+			if (alive) setPace((current) => current ?? c ?? classDefaultPace(g));
+		});
 		return () => {
 			alive = false;
 		};

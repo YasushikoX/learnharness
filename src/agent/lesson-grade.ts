@@ -57,9 +57,12 @@ async function gradeOpeners(
 }
 
 export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined> {
-	return async ({ toolCall, assistantMessage, isError, context }, signal) => {
+	return async ({ toolCall, assistantMessage, isError, context, result }, signal) => {
 		const grader = installedPracticeGrader();
 		if (toolCall.name !== FINISH_LESSON_TOOL || isError || !grader) return undefined;
+		// the hook's details REPLACE the call's: keep what the call stamped (class redesign phase 1: `depths`)
+		const own = typeof result?.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
+		const withOwn = <T extends Record<string, unknown>>(d: T) => ({ ...own, ...d });
 		// the live list may not hold this assistant message yet: add it so the finish call is in the span
 		const live = context.messages as unknown as LhMessage[];
 		const holdsFinish = live.some((m) => (m as { role?: string }).role === "assistant" && (m as AssistantMessage).content.some((b) => b.type === "toolCall" && b.id === toolCall.id));
@@ -73,16 +76,16 @@ export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallCo
 			const outcome = await grader({ skills: [ctx.skill], transcript, difficulty: "final problem of a lesson", ...(hints ? { lessonHints: true } : {}) }, signal, ctx.sessionModel);
 			const details = { grades: outcome.grades, ...(outcome.gradedBy ? { gradedBy: outcome.gradedBy } : {}), ...(outcome.gradeError ? { gradeError: outcome.gradeError } : {}) };
 			const grade = outcome.grades.find((g) => g.skill === ctx.skill.id)?.grade;
-			if (grade === "again") return { content: [{ type: "text", text: FINISH_NOT_PASSED_TEXT }], details, isError: true };
+			if (grade === "again") return { content: [{ type: "text", text: FINISH_NOT_PASSED_TEXT }], details: withOwn(details), isError: true };
 			// The recall openers (owner, 2026-11-13) count as reviews of their skills. They are graded once, when the lesson
 			// finishes; an opener the grader could not grade adds no evidence (nothing is guessed).
 			const openers = await gradeOpeners(grader, recallOpenersOf(live, toolCall.id), ctx, signal);
-			return { details: { ...details, ...(openers.length > 0 ? { openers } : {}) } };
+			return { details: withOwn({ ...details, ...(openers.length > 0 ? { openers } : {}) }) };
 		} catch (err) {
-			if (signal?.aborted) return { details: { grades: [] } };
+			if (signal?.aborted) return { details: withOwn({ grades: [] }) };
 			const message = err instanceof Error ? err.message : String(err);
 			console.warn(`[lesson-grade] grader failed, the lesson finishes with a cautious default grade: ${message}`);
-			return { details: { grades: [], gradeError: gradeFailureReason(message) } };
+			return { details: withOwn({ grades: [], gradeError: gradeFailureReason(message) }) };
 		}
 	};
 }

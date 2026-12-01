@@ -48,7 +48,7 @@ describe("courseForTurn: sources and conditions", () => {
 		assert.match(section, new RegExp(`SOURCES for Limits: the skill map cites "Lecture 3 slides p\\. 4-7" · lecture "3: Limits" \\(files: ${file.id} "Lecture notes 3\\.md"\\)\\.`));
 		assert.match(section, /EXAM CONDITIONS for the class's exams \(from the class's exams\): aids allowed: formula sheet · 90 minutes\./);
 		assert.match(section, /QUESTION FORMAT: the class's exams are about 90% open response, 10% multiple choice/);
-		assert.match(section, /Before your FIRST explanation or problem on a skill, read its pages/);
+		assert.match(section, /When you have `material_read` \/ `material_search`: before your FIRST explanation or problem on a skill, read its pages/);
 
 		// a skill with nothing linked: the rule to search the files
 		const other = courses.createCourseSession(course.id, "learn", b);

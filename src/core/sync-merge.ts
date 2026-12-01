@@ -420,7 +420,11 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 }
 
 /** Class redesign phase 1: per assessment id both sides hold LIVE, its `skillDepths` merge per skill id and its
- *  `conditions` as one value, three-way against the base's copy of that item (none: no base). Other items unchanged. */
+ *  `conditions` as one value, three-way against the base's copy of that item (none: no base). Other items unchanged.
+ *
+ *  An older build rebuilds every assessment from a field allowlist on any assessment write, so a side that LACKS a field
+ *  left it UNCHANGED (its base value stands in), never deleted it: only an explicit clear does (`skillDepths: {}`,
+ *  `conditions: null`; core/assessments.ts), and a merged clear is kept explicit so it outlives the next older copy. */
 function mergeAssessmentDepths(merged: unknown[], local: unknown, remote: unknown, base: unknown, preferLocal: boolean, hasBase: boolean): unknown[] {
 	const liveById = (list: unknown): Map<string, Obj> => {
 		const m = new Map<string, Obj>();
@@ -436,12 +440,20 @@ function mergeAssessmentDepths(merged: unknown[], local: unknown, remote: unknow
 		const ri = r.get(e.id);
 		if (!li || !ri) return e;
 		const bi = hasBase ? b.get(e.id) : undefined;
+		// absent = unchanged: the base's value (no base: nothing, so the other side's value is kept)
+		const side = (item: Obj, key: string): unknown => (key in item ? item[key] : bi?.[key]);
 		const out: Obj = { ...e };
-		const depths = mergeSkillDepths(bi?.skillDepths, li.skillDepths, ri.skillDepths, preferLocal, bi !== undefined);
+		const ld = side(li, "skillDepths");
+		const rd = side(ri, "skillDepths");
+		const depths = mergeSkillDepths(bi?.skillDepths, ld, rd, preferLocal, bi !== undefined);
 		if (depths) out.skillDepths = depths;
+		else if (isObj(ld) || isObj(rd)) out.skillDepths = {};
 		else delete out.skillDepths;
-		const conditions = mergeExamConditions(bi?.conditions, li.conditions, ri.conditions, preferLocal, bi !== undefined);
+		const lc = side(li, "conditions");
+		const rc = side(ri, "conditions");
+		const conditions = mergeExamConditions(bi?.conditions, lc, rc, preferLocal, bi !== undefined);
 		if (conditions) out.conditions = conditions;
+		else if (lc === null || rc === null) out.conditions = null;
 		else delete out.conditions;
 		return out;
 	});

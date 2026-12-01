@@ -1178,7 +1178,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		setBusy(true);
 		setError(null);
 		try {
-			const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+			const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() }, body: JSON.stringify(body) });
 			if (!res.ok) {
 				setError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `request failed (${res.status})`);
 				return null;
