@@ -48,6 +48,7 @@ import {
 	newProblemDismissedMarker,
 	newReplyRecoveryMarker,
 	newSketchDisputeMarker,
+	newTeachingFeedbackMarker,
 	newThinkingMessage,
 	newUserMessage,
 	newMessageId,
@@ -63,6 +64,7 @@ import type { CourseMode } from "./contracts/course.ts";
 import type { SketchPayload } from "./contracts/sketch.ts";
 import { isSketchId, parseSketchPayload, SketchPayloadError, sketchRefOf } from "./sketch.ts";
 import { sketchStatesOf } from "./sketch-gate.ts";
+import { isTeachingNoteMode, teachingFeedbackText } from "./class-notes.ts";
 
 export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questionId: string; occurrence: PluginQuestionOccurrence; answer: JsonValue; thinking?: string; readingThinking?: string; images?: PluginSubmissionImages };
 export type PluginProblemSubmissionInput = { type: "plugin-problem-submission"; problemId: string; occurrence: PluginSubmissionOccurrence; submission: JsonValue; thinking?: string; images?: PluginProblemSubmissionImages };
@@ -97,6 +99,9 @@ export type ChatInput =
 			confidence?: number;
 			/** The learner pressed "I don't know": no answer is claimed, and no confidence goes with it. */
 			dontKnow?: true;
+			/** WP11: the learner pressed "I don't know" beside Hint: they do not know or cannot recall what the problem needs.
+			 *  The tutor reveals and teaches it at once, concludes the problem as surrendered and re-asks it later. */
+			surrender?: true;
 			/** Inline images (upstream: camera / plugin editors). */
 			images?: ImageContent[];
 			occurrence?: PluginSubmissionOccurrence;
@@ -113,7 +118,12 @@ export type ChatInput =
 	/** The learner's Finish lesson (owner, 2026-10-25): course Learn
 	 *  sessions only — logs the lesson finished (the skill becomes
 	 *  learned) and the teacher wraps up. */
-	| { type: "finish" };
+	| { type: "finish" }
+	/** WP11: the learner stops a class session to say how the class should be taught (core/class-notes.ts). "class" also
+	 *  saves it to the class's teaching notes (limited to this session's kind with `onlyThisMode`); "session" is for this
+	 *  session only. Either way the tutor answers in one line and goes on adapted. `saved` is the server's own: the note
+	 *  change the chat handler wrote (never read from the client). */
+	| { type: "feedback"; text: string; scope: "class" | "session"; onlyThisMode?: boolean; saved?: { change: unknown; mode?: string; courseId: string } };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -219,6 +229,8 @@ export class ChatInputError extends Error {}
 
 /** The most a learner may write when disputing a reading. */
 export const DISPUTE_MAX_CHARS = 2000;
+/** WP11: a Feedback box's text (a teaching note holds 500 characters: core/class-notes.ts NOTE_TEXT_MAX). */
+export const FEEDBACK_MAX_CHARS = 500;
 
 /** An input's optional sketch, validated (the honest 400 on a bad one). */
 function sketchOf(value: unknown): SketchPayload | undefined {
@@ -342,8 +354,9 @@ export function parseChatInput(input: unknown): ChatInput {
 			const images = parseImages(i.images);
 			if (images && (sketch || i.sketchRef !== undefined)) throw new ChatInputError("thinking carries either a sketch or images, not both");
 			const occurrence = parseOptionalOccurrence(i.occurrence, images);
-			// A sketch or images may stand alone; without either the text is required.
-			if (typeof i.text !== "string" || (!sketch && !images && i.text.trim().length === 0)) {
+			// A sketch or images may stand alone; without either the text is required (WP11: not with "I don't know" beside Hint).
+			if (i.surrender !== undefined && i.surrender !== true) throw new ChatInputError("thinking surrender must be true");
+			if (typeof i.text !== "string" || (!sketch && !images && i.surrender !== true && i.text.trim().length === 0)) {
 				throw new ChatInputError("thinking input requires non-empty text or images");
 			}
 			if (i.sketchRef !== undefined && (sketch || !isSketchId(i.sketchRef))) {
@@ -358,6 +371,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			const mark = {
 				...(i.confidence !== undefined ? { confidence: i.confidence as number } : {}),
 				...(i.dontKnow ? { dontKnow: true as const } : {}),
+				...(i.surrender === true ? { surrender: true as const } : {}),
 			};
 			// A kept page re-sent with no new ink (M3): only its id travels; the server resolves it against the stored strokes.
 			const carried = {
@@ -379,6 +393,13 @@ export function parseChatInput(input: unknown): ChatInput {
 				: { type: "dispute", sketchId: i.sketchId };
 		case "finish":
 			return { type: "finish" };
+		case "feedback": {
+			if (typeof i.text !== "string" || i.text.trim().length === 0) throw new ChatInputError("feedback input requires text");
+			if (i.text.length > FEEDBACK_MAX_CHARS) throw new ChatInputError(`feedback text must be at most ${FEEDBACK_MAX_CHARS} characters`);
+			if (i.scope !== "class" && i.scope !== "session") throw new ChatInputError("feedback scope must be class or session");
+			if (i.onlyThisMode !== undefined && typeof i.onlyThisMode !== "boolean") throw new ChatInputError("feedback onlyThisMode must be a boolean");
+			return { type: "feedback", text: i.text, scope: i.scope, ...(i.onlyThisMode ? { onlyThisMode: true } : {}) };
+		}
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
@@ -438,7 +459,7 @@ export function inputAppends(
 			const ref = input.sketch ? sketchRefOf(input.sketch) : undefined;
 			return [
 				...dismissalConclusion(record),
-				newThinkingMessage(input.problemCallId, input.text, ref, { confidence: input.confidence, dontKnow: input.dontKnow }, input.images),
+				newThinkingMessage(input.problemCallId, input.text, ref, { confidence: input.confidence, dontKnow: input.dontKnow, surrender: input.surrender }, input.images),
 			];
 		}
 		case "next": {
@@ -477,6 +498,22 @@ export function inputAppends(
 			if (danglingQuestionOf(record.messages)) throw new ChatInputError("finish input requires no open question");
 			if (record.kind === "practice" && activeProblemOf(record.messages)) throw new ChatInputError("finish input requires no active problem");
 			return [...dismissalConclusion(record), newLessonFinishedMarker(record.course.mode as CourseMode)];
+		}
+		case "feedback": {
+			// WP11: a class session (not the placement test), never over an open question (its answer must stay adjacent)
+			if (!record.course || record.course.mode === "placement") throw new ChatInputError("feedback input is a class-session affordance");
+			if (danglingQuestionOf(record.messages)) throw new ChatInputError("Answer or dismiss the open question first");
+			const mode = input.saved?.mode;
+			const content = teachingFeedbackText({ text: input.text.trim(), scope: input.saved ? "class" : "session", ...(isTeachingNoteMode(mode) ? { mode } : {}) });
+			return [
+				...dismissalConclusion(record),
+				newTeachingFeedbackMarker(content, {
+					text: input.text.trim(),
+					scope: input.saved ? "class" : "session",
+					...(mode ? { mode } : {}),
+					...(input.saved ? { courseId: input.saved.courseId, change: input.saved.change } : {}),
+				}),
+			];
 		}
 	}
 }

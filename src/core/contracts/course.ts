@@ -16,6 +16,9 @@ import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
 import type { Assessment, AssessmentEntry, AssessmentProposal, SelfReport, SelfReportEntry } from "../assessments.ts";
 import type { ClassPosition, LectureEntry, StandingView } from "../lectures.ts";
 import type { ExtractionStageUsage } from "./chat.ts";
+import type { ClassMaterial, TeachingNoteEntry } from "../class-notes.ts";
+import type { Difficulty } from "../difficulty.ts";
+import type { SkillFocus } from "../skill-focus.ts";
 
 // ─── Skills (the graph's second node kind) ──────────────────────────────────
 
@@ -254,6 +257,16 @@ export interface CourseRecord {
 	lecturesLinkError?: string;
 	lecturesLinkedAt?: string;
 	lecturesLinkedKey?: string;
+	/** WP11: how the learner wants THIS class taught (core/class-notes.ts), tombstones included. They override the global
+	 *  learner profile for this class. Merged per item in a sync, like `assessments`. Older builds ignore the field. */
+	teachingNotes?: TeachingNoteEntry[];
+	/** WP11: what the class is mostly made of; absent = mixed (judged per skill). Syncs field by field. */
+	material?: ClassMaterial;
+	/** WP11: the class's practice difficulty, stamped on its practice sessions (the same pattern as `pace`). Absent = the
+	 *  global default (general.difficulty). Syncs field by field. */
+	difficulty?: Difficulty;
+	/** WP11: skills the learner wants first ("focus") or not taught ("skip") (core/skill-focus.ts). Syncs as one value. */
+	skillFocus?: SkillFocus;
 	/** Schema stamp — lazy v1, same rule as chat records. */
 	version?: number;
 }
@@ -370,6 +383,8 @@ export interface CourseSkillView {
 	weight: number;
 	weightBy?: "model" | "learner";
 	weightReason?: string;
+	/** WP11: the learner asked to focus on it (first in Next up) or to skip it (left out of every pick). */
+	focus?: "focus" | "skip";
 	priority: number;
 	/** What its last finished lesson said the learner showed and should practice (the finish_lesson summary). */
 	lessonNote?: { summary: string; at: string; chatId: string };

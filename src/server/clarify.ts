@@ -232,6 +232,8 @@ export async function tutorSideCall(
 		difficulty: resolveDifficulty(record.settings),
 		materials: materialsForTurn(chatId),
 		...(course ? { course: { section: course.section } } : {}),
+		// WP11: the class's teaching notes reach the Hint and clarification calls too (their later changes ride the history)
+		...(record.settings?.classNotes ? { classNotes: record.settings.classNotes } : {}),
 	});
 
 	const steps: CallUsage[] = [];

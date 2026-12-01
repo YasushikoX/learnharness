@@ -14,6 +14,7 @@ import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { ChatCourseLink } from "./course.ts";
+import type { KnownClassNotes } from "../class-notes.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -161,6 +162,12 @@ export interface ChatSettings {
 	 *  the cache and respawn the claude process. Server-owned: never client-writable (the per-chat settings route keeps it).
 	 *  Absent = no profile (an empty one, an older session, a placement test). */
 	learnerProfile?: string;
+	/** WP11: the class's `<class-notes>` block (core/class-notes.ts classNotesSection), FROZEN at birth like the learner
+	 *  profile; what changes later reaches the session as a hidden transcript note. Server-owned. Absent = none. */
+	classNotes?: string;
+	/** WP11: what that block holds (ids, stamps, texts, the material kind): the baseline the later changes are read
+	 *  against. Server-owned. */
+	classNotesSeen?: KnownClassNotes;
 }
 
 

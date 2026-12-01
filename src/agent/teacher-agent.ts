@@ -200,6 +200,9 @@ export interface AgentBuildOptions {
 	/** The session's frozen `<learner>` block (fork addition, 2026-11-11 — ChatSettings.learnerProfile). Only the teacher
 	 *  and the practice agent get it (not the prober, not the placement test); absent or empty adds nothing. */
 	learner?: string;
+	/** WP11: the session's frozen `<class-notes>` block (ChatSettings.classNotes, core/class-notes.ts): every class session
+	 *  but the placement test, and Short question. After the learner block, which it overrides. Absent adds nothing. */
+	classNotes?: string;
 	/** The lesson's source material (fork addition): its system-prompt
 	 *  section (core/materials.ts materialsPromptSection) and the lookup
 	 *  tools (tools/materials.ts), added to every conversation agent. */
@@ -315,22 +318,27 @@ function learnerFor(kind: AgentKind, learner: string | undefined): string {
 	return kind === "teacher" || kind === "practice" ? (learner ?? "") : "";
 }
 
+/** WP11: the class-notes block: every conversation agent but the placement tester; "" when there is none. */
+function classNotesFor(kind: AgentKind, classNotes: string | undefined): string {
+	return kind === "placement" ? "" : (classNotes ?? "");
+}
+
 /** The conversation agent's composed system prompt for one turn — the single
  *  source for the agent itself and for a side call that must read the same
  *  prompt (the clarification call, server/clarify.ts). */
 export function agentSystemPrompt(
 	kind: AgentKind,
-	opts: Pick<AgentBuildOptions, "promptSwitches" | "language" | "materials" | "course" | "pace" | "difficulty" | "learner" | "askTools" | "timeZone">,
+	opts: Pick<AgentBuildOptions, "promptSwitches" | "language" | "materials" | "course" | "pace" | "difficulty" | "learner" | "classNotes" | "askTools" | "timeZone">,
 ): string {
 	// Ask (2026-11-25): its own composition — no shared fragment, no lesson directive, only what this turn offers.
 	if (kind === "ask") {
 		const tools = opts.askTools ?? [];
 		const sources = opts.materials?.sources ?? { pdf: false, other: tools.includes("material_search"), notes: tools.includes("lecture_note_search") };
-		return askSystemPrompt({ caps: { tools, sources }, switches: opts.promptSwitches, language: opts.language, materials: opts.materials, course: opts.course, ...(opts.timeZone ? { timeZone: opts.timeZone } : {}) });
+		return askSystemPrompt({ caps: { tools, sources }, switches: opts.promptSwitches, language: opts.language, materials: opts.materials, course: opts.course, ...(opts.timeZone ? { timeZone: opts.timeZone } : {}), ...(opts.classNotes ? { classNotes: opts.classNotes } : {}) });
 	}
 	const composed = opts.promptSwitches ? composeInstructions(kind, opts.promptSwitches) : composedInstructions[kind]!;
 	return withLanguageDirective(
-		[composed, opts.materials?.section, opts.course?.section, paceFor(kind, opts.pace), difficultyFor(kind, opts.difficulty), learnerFor(kind, opts.learner)].filter(Boolean).join("\n\n"),
+		[composed, opts.materials?.section, opts.course?.section, paceFor(kind, opts.pace), difficultyFor(kind, opts.difficulty), learnerFor(kind, opts.learner), classNotesFor(kind, opts.classNotes)].filter(Boolean).join("\n\n"),
 		opts.language ?? DEFAULT_LESSON_LANGUAGE,
 		"conversation",
 	);

@@ -8,9 +8,9 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { createAskAgent } from "../agent/ask-agent.ts";
-import { classFactsTools } from "../agent/tools/class-facts.ts";
+import { classFactsTools, sessionClassNoteTool } from "../agent/tools/class-facts.ts";
 import { learnerTimeZone, noteClientTimeZone } from "./assessments.ts";
-import { classFactsPort } from "./class-changes.ts";
+import { classFactsPort, sessionNotePort } from "./class-changes.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
@@ -74,6 +74,8 @@ import { resolveDifficulty } from "../core/difficulty.ts";
 import { materialsForTurn } from "./materials.ts";
 import { ensureSketchPngs, hintPagesFor, normalizePhotoSketch, persistInputSketch, resolveSketchRef, sketchImagesFor } from "./sketches.ts";
 import { courseForTurn, titleAskConversation } from "./courses.ts";
+import { addTeachingNote, classNotesUpdateFor } from "./class-notes.ts";
+import { noteModeOf } from "../core/class-notes.ts";
 import { COURSE_MODE_EXTRACTS } from "../core/course-session.ts";
 import { finishLessonTool, finishSessionTool } from "../agent/tools/course.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
@@ -152,6 +154,10 @@ export function placementGradedBeforeTurn(m: unknown): boolean {
 }
 
 const imageModel = () => effectiveSettings().models.image;
+
+/** WP11: the learner inputs a class-notes change rides (server/class-notes.ts classNotesUpdateFor). Never a steer, a
+ *  retry or a recovery: those re-run or continue a turn and must not change what it reads. */
+const NOTE_DELIVERY_INPUTS: ReadonlySet<string> = new Set(["text", "answer", "thinking", "next", "dispute", "finish", "feedback", "continue", "plugin-question-answer", "plugin-problem-submission"]);
 
 const jobRunner = createJobRunner({
 	chatStore: stores.chatStore,
@@ -622,9 +628,23 @@ export async function handleChatInput(
 				preparation.signal.throwIfAborted();
 				appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages }, outcome);
 			} else appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages });
-		} else appends = input.type === "steers"
-			? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
-			: inputAppends(record, input);
+		} else {
+			// WP11: "This class" saves the feedback to the class's teaching notes first, so its card can offer Undo. Checked
+			// before the write: a running turn or an open question refuses it with nothing saved.
+			if (input.type === "feedback" && input.scope === "class") {
+				if (isTurnRunning(chatId)) return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+				inputAppends(record, input); // the same refusals the marker gets, before anything is written
+				const link = record.course!;
+				const family = noteModeOf(link.mode);
+				const mode = input.onlyThisMode && family && family !== "all" ? family : undefined;
+				const out = addTeachingNote(link.courseId, { text: input.text, source: "session", ...(mode ? { mode } : {}), chatId });
+				if (!out.ok) return Response.json({ error: out.error }, { status: out.status });
+				input = { ...input, saved: { change: out.value, courseId: link.courseId, ...(mode ? { mode } : {}) } };
+			}
+			appends = input.type === "steers"
+				? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
+				: inputAppends(record, input);
+		}
 	} catch (err) {
 		if (err instanceof ChatInputError) {
 			return Response.json({ error: err.message }, { status: 400 });
@@ -771,6 +791,17 @@ export async function handleChatInput(
 		endTurn(chatId);
 		return new Response(sideBudgetError().message, { status: 400 });
 	}
+	// WP11: the class's teaching notes changed since this session knew them (the class page, Short question, another
+	// session): one hidden note rides this input, after it (an answer's result stays adjacent to its call), so the
+	// session follows the change from this turn on while its system prompt stays the one it was born with.
+	if (NOTE_DELIVERY_INPUTS.has(input.type)) {
+		try {
+			const update = classNotesUpdateFor(chatId, [...record.messages, ...appends]);
+			if (update) appends = [...appends, update];
+		} catch (err) {
+			console.error(`[chat ${chatId}] class notes update not read:`, err);
+		}
+	}
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
 	// already durable in sideChats; their delivery entries join the SDK
 	// request at its preparation boundary, and publish only if admitted.
@@ -858,6 +889,9 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	const course = courseForTurn(chatId);
+	// WP11: a class session's tutor may save the learner's feedback on the teaching to the class's notes (not the
+	// placement test; Short question has its own tools)
+	const noteTools = ((port) => (port ? [sessionClassNoteTool(port)] : []))(sessionNotePort(chatId));
 	// WP5: the turn timeline counts the question tags that are not an item of the class
 	if (course?.conceptIds) activeTimeline.watchConceptIds(course.conceptIds);
 	let pendingSideBudgetError: Error | undefined;
@@ -929,6 +963,8 @@ export async function handleChatInput(
 		// The learner profile (fork addition, 2026-11-11): the block frozen into the record at birth, never recomputed
 		// per turn (it would change the prompt, break the cache and respawn claude). Teacher and practice only.
 		...(record.settings?.learnerProfile ? { learner: record.settings.learnerProfile } : {}),
+		// WP11: the class's teaching notes, frozen at birth like the profile (later changes arrive as a transcript note)
+		...(record.settings?.classNotes ? { classNotes: record.settings.classNotes } : {}),
 		// The lesson's source material (fork addition): profiles in the
 		// prompt + the lookup tools; absent when the lesson has none.
 		materials: materialsForTurn(chatId),
@@ -949,10 +985,11 @@ export async function handleChatInput(
 							? {}
 							: course.mode === "learn"
 							? teaching
-								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore })] }
-								: {}
+								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore }), ...noteTools] }
+								: noteTools.length > 0 ? { tools: noteTools } : {}
 							: {
 									tools: [
+										...noteTools,
 										finishSessionTool({
 											chatId,
 											chatStore: stores.chatStore,

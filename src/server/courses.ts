@@ -111,6 +111,8 @@ import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereY
 import { abortLectureLinking, classLectures, lectureLinking, maybeLinkLectures } from "./lectures.ts";
 import { listMaterials, removeMaterial, waitForMaterials } from "./materials.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { classNotesBirth } from "./class-notes.ts";
+import { focusedFirst, focusedSkills, sanitizeSkillFocus, skippedSkills, withoutSkipped } from "../core/skill-focus.ts";
 
 /**
  * Courses — the service seam (fork addition, 2026-10-24; spec:
@@ -435,7 +437,8 @@ function partitionOf(course: CourseRecord, ctx: ReadContext): SkillPartition {
 	const inCourse = inCourseEvidence(ctx.byCourse.get(course.id) ?? [], (id) => ctx.skills.get(id)?.requires ?? []);
 	// WP8: a skill the learner reported on in THIS class is this class's (never "from another course")
 	for (const r of liveSelfReports(course.selfReports)) for (const id of r.skillIds) if (ctx.selfReports.get(id)?.id === r.id) inCourse.add(id);
-	return partitionSkills(course.skills, ctx.skills, ctx.skillStates, ctx.now, inCourse, examTargetOf(course, ctx));
+	// WP11: a skipped skill leaves every list a session, Next up, Today or a review picks from (core/skill-focus.ts)
+	return withoutSkipped(partitionSkills(course.skills, ctx.skills, ctx.skillStates, ctx.now, inCourse, examTargetOf(course, ctx)), skippedSkills(course.skillFocus));
 }
 
 /** WP8: each skill's review is timed for the nearest upcoming assessment that covers it (core/assessments.ts targetDateFor;
@@ -547,7 +550,12 @@ function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): 
 	const startInput = { skills: p.order.map((id) => ({ id, learned: p.states.get(id)?.learned ?? false, requires: ctx.skills.get(id)?.requires ?? [] })), startable: new Set(p.nextUp) };
 	const gaps = standingGaps(standing, startInput);
 	const focus = standing?.next?.needs ? gaps.needs : focusSkills(assessments, ctx.now, ctx.timeZone);
-	const { nextUp, notExamined } = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered });
+	const ordered = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered });
+	// WP11: the skills the learner asked to focus on go first
+	const focused = focusedSkills(course.skillFocus);
+	// (a focused skill the exams never use comes back from "not examined": the learner asked for it)
+	const nextUp = focusedFirst([...ordered.nextUp, ...ordered.notExamined.filter((id) => focused.has(id))], focused);
+	const notExamined = ordered.notExamined.filter((id) => !focused.has(id));
 	if (standing) standing.start = startInOrder(standing, nextUp, startInput);
 	// the skills left: the next assessment's own when it maps some, else every examined one
 	const skillsLeft = focus.size > 0
@@ -669,6 +677,8 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 			// WP8: what the learner said about it, while no real evidence has overridden it
 			...((r) => (r ? { selfReport: { id: r.id, stance: r.stance, at: new Date(r.at).toISOString(), ...(r.chatId ? { chatId: r.chatId } : {}), ...(r.courseId ? { courseId: r.courseId } : {}) } } : {}))(ctx.selfReports.get(id)),
 			weight: weightOf(weights, id),
+			// WP11: the learner asked to focus on it, or to skip it
+			...((f) => (f ? { focus: f.state } : {}))(sanitizeSkillFocus(course.skillFocus)[id]),
 			...(weights?.[id] ? { weightBy: weights[id]!.by } : {}),
 			...(weights?.[id]?.reason ? { weightReason: weights[id]!.reason } : {}),
 			priority: exam.priority.get(id) ?? weightOf(weights, id),
@@ -1352,7 +1362,10 @@ export function createCourseSession(
 	const chat = stores.chatStore.createChat(title, mode === "learn" || mode === "placement" ? undefined : "practice", link);
 	// pace: the dialog's pick, else the course's default; absent, stampNewSession falls back to the global default
 	const sessionPace = pace ?? course.pace;
-	stampNewSession(chat.id, { language: courseLanguage(course), ...(sessionPace ? { pace: sessionPace } : {}), learnerProfile: mode !== "placement" });
+	// WP11: the class's own practice difficulty (absent: the global default), and its teaching notes, frozen at birth
+	const sessionDifficulty = mode === "practice" || mode === "review" || mode === "check" ? course.difficulty : undefined;
+	const classNotes = classNotesBirth(course, mode);
+	stampNewSession(chat.id, { language: courseLanguage(course), ...(sessionPace ? { pace: sessionPace } : {}), ...(sessionDifficulty ? { difficulty: sessionDifficulty } : {}), learnerProfile: mode !== "placement", ...(classNotes ? { classNotes } : {}) });
 	stores.chatStore.saveMessages(chat.id, [
 		newCourseContextMessage({
 			courseTitle: course.title,
@@ -1375,7 +1388,9 @@ function createAskSession(course: CourseRecord, skillId?: string, skillIds?: rea
 	const link: ChatCourseLink = { courseId: course.id, mode: "ask", skillIds: [] };
 	const chat = stores.chatStore.createChat(courseSessionTitle("ask", course.title, []), undefined, link);
 	// the course's language; no learner profile (the Ask agent reads none)
-	stampNewSession(chat.id, { language: courseLanguage(course), learnerProfile: false });
+	// WP11: it reads the class's teaching notes (it is where they are edited), frozen at birth like every class session
+	const classNotes = classNotesBirth(course, "ask");
+	stampNewSession(chat.id, { language: courseLanguage(course), learnerProfile: false, ...(classNotes ? { classNotes } : {}) });
 	// The course record is NOT touched (review 1 finding 3): its updatedAt orders Today and the course list, and an Ask
 	// conversation is not studying. createChat already announces the new chat.
 	return { ok: true, value: { id: chat.id, title: chat.title, prompt: courseFirstMessage("ask", course.title, [], courseLanguage(course)) } };

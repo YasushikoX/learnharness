@@ -6,6 +6,7 @@ import { titleFromPrompt } from "../core/contracts.ts";
 import { DEFAULT_LESSON_LANGUAGE, type LessonLanguage } from "../core/language.ts";
 import { DEFAULT_PACE, type Pace } from "../core/pace.ts";
 import { DEFAULT_DIFFICULTY, type Difficulty } from "../core/difficulty.ts";
+import type { KnownClassNotes } from "../core/class-notes.ts";
 import { graphRevision } from "./graph.ts";
 import { learnerSnapshot } from "./learner-profile.ts";
 import { stores } from "./stores.ts";
@@ -45,7 +46,15 @@ export type { ChatDeleteMode, ChatDeletionStats } from "../core/graph-deletion.t
  */
 export function stampNewSession(
 	chatId: string,
-	initial: { pace?: Pace; paceNote?: string; difficulty?: Difficulty; language?: LessonLanguage; learnerProfile?: boolean } = {},
+	initial: {
+		pace?: Pace;
+		paceNote?: string;
+		difficulty?: Difficulty;
+		language?: LessonLanguage;
+		learnerProfile?: boolean;
+		/** WP11: the class's `<class-notes>` block and what it holds, frozen like the learner profile ("" adds nothing). */
+		classNotes?: { section: string; seen: KnownClassNotes };
+	} = {},
 ): void {
 	const record = stores.settingsStore.readSettings();
 	const strong = record?.models?.strong;
@@ -67,6 +76,7 @@ export function stampNewSession(
 		difficulty,
 		...(initial.paceNote ? { paceNote: initial.paceNote } : {}),
 		...(learnerProfile ? { learnerProfile } : {}),
+		...(initial.classNotes ? { classNotesSeen: initial.classNotes.seen, ...(initial.classNotes.section ? { classNotes: initial.classNotes.section } : {}) } : {}),
 	});
 }
 

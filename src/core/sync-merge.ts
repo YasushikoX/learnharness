@@ -337,7 +337,8 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 		if (value === undefined) delete out.classPosition;
 		else out.classPosition = value;
 	}
-	for (const key of ["title", "language", "note", "pace", "examDate", "folder"]) {
+	// WP11: the material kind, the class's practice difficulty and the focus/skip map sync like the title
+	for (const key of ["title", "language", "note", "pace", "examDate", "folder", "material", "difficulty", "skillFocus"]) {
 		const m = threeWay(b?.[key], l[key], r[key], newer, b !== null);
 		if (m.value === undefined) delete out[key];
 		else out[key] = m.value;
@@ -381,8 +382,8 @@ function mergeCourse(i: MergeInput & { local: string; remote: string }): MergeRe
 	// list, so it outlives the other device's copy of the item. Three-way against the base (review 1, finding 5): an item
 	// the base had that a side no longer lists at all (its tombstone dropped by the count cap) stays deleted. A side
 	// without the list (an older build) adds nothing and removes nothing.
-	// WP9: the lecture timeline merges exactly the same way
-	for (const key of ["assessments", "selfReports", "lectures"]) {
+	// WP9: the lecture timeline merges exactly the same way; WP11: so do the class's teaching notes
+	for (const key of ["assessments", "selfReports", "lectures", "teachingNotes"]) {
 		if (!Array.isArray(l[key]) && !Array.isArray(r[key])) continue;
 		out[key] = mergeEntries(newer === "local" ? l[key] : r[key], newer === "local" ? r[key] : l[key], b?.[key]);
 	}
