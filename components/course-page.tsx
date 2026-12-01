@@ -301,12 +301,13 @@ function SkillRow({
 				) : (
 					<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
 				)}
-				<span className={cn("min-w-0 flex-1 truncate", ROW_NAME)}>
+				{/* the name keeps a floor: the markers after it (said, skipped, lock, due, depth) give way first */}
+				<span className={cn("min-w-28 flex-1 truncate", ROW_NAME)}>
 					<RichLine>{skill.name}</RichLine>
 				</span>
 				{skill.selfReport && (
 					// WP8: a quiet marker for what the learner said (the detail says it in words, with its date)
-					<span className="shrink-0 text-meta text-muted-foreground" title={selfReportLabel(skill.selfReport.stance)} data-testid={`skill-said-${skill.id}`}>
+					<span className="min-w-0 truncate text-meta text-muted-foreground" title={selfReportLabel(skill.selfReport.stance)} data-testid={`skill-said-${skill.id}`}>
 						said: {STANCE_LABELS[skill.selfReport.stance]}
 					</span>
 				)}
@@ -318,7 +319,8 @@ function SkillRow({
 				)}
 				{!skill.learned && skill.missing.length > 0 && <LockIcon role="img" aria-label="locked" data-testid={`skill-lock-${skill.id}`} className="size-3.5 shrink-0 text-muted-foreground" />}
 				{isDue(skill, now) && <DueChip />}
-				<DepthPill skill={skill} />
+				{/* a skipped skill is not taught until it is un-skipped: no depth pill on its row (its detail keeps the menu) */}
+				{skill.focus !== "skip" && <DepthPill skill={skill} />}
 				<span className="w-24 shrink-0">
 					<UnderstandingBar skill={skill} now={now} className="mt-0" />
 				</span>

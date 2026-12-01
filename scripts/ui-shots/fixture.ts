@@ -37,6 +37,7 @@ const { courseGlossary } = await import("../../src/server/material-indexing.ts")
 const { owesTutorReply } = await import("../../src/core/native-messages.ts");
 const { seedChats, stampClassFacts, uiLectures, uiTeachingNotes } = await import("./transcripts.ts");
 const { lectureLinkKeyOf } = await import("../../src/server/lectures.ts");
+const { weighKeyOf } = await import("../../src/server/courses.ts");
 const { biology, calculus, coverageItems, seedCurriculum, skillLines } = await import("./curriculum.ts");
 
 const DAY_MS = 86_400_000;
@@ -183,4 +184,13 @@ sourceOrganizationStore.write({
 	const course = courseStore.getCourse(ids.biology)!;
 	const key = lectureLinkKeyOf(ids.biology)!;
 	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), JSON.stringify({ ...course, lecturesLinkedKey: key, lecturesLinkedAt: updatedAt }, null, "\t"));
+}
+
+// Class redesign phase 1 (S2): "Read exams" already ran on every class's current files, skills and assessments (so opening
+// a class page starts no model call, and the courses-changed it would send cannot strand a page's requests mid-capture)
+for (const course of courseStore.listCourses()) {
+	const key = weighKeyOf(course.id);
+	if (!key) continue;
+	const fresh = courseStore.getCourse(course.id)!;
+	writeFileAtomicSync(join(PATHS.courses, `${course.id}.json`), JSON.stringify({ ...fresh, weightsKey: key }, null, "\t"));
 }

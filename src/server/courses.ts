@@ -1029,6 +1029,13 @@ function weighInput(course: CourseRecord, materials: ReturnType<typeof listMater
 	return { input, key, files };
 }
 
+/** The key the automatic "Read exams" run compares with `CourseRecord.weightsKey` (null: unknown class). The screenshot
+ *  kit stamps it, as it does the lecture link key, so opening a page starts no model call. */
+export function weighKeyOf(courseId: string): string | null {
+	const course = stores.courseStore.getCourse(courseId);
+	return course ? weighInput(course, listMaterials(courseId)).key : null;
+}
+
 /** Check after activation, after materials settle, or when the class page picks up changes from sync. */
 export function maybeWeighCourse(courseId: string): void {
 	const course = stores.courseStore.getCourse(courseId);

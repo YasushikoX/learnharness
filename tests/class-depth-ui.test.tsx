@@ -486,6 +486,7 @@ describe("the class page: depth pill and menu", () => {
 	it("the page wires the pill into every row, the menu into the detail, and the Undo note after a change", () => {
 		const page = fs.readFileSync("components/course-page.tsx", "utf8");
 		assert.match(page, /<DepthPill skill=\{skill\} \/>/);
+		assert.match(page, /\{skill\.focus !== "skip" && <DepthPill skill=\{skill\} \/>\}/, "a skipped row has no pill: its name keeps the room");
 		assert.match(page, /<DepthEditor skill=\{skill\} \/>[\s\S]*<WeightEditor skill=\{skill\} \/>/);
 		assert.match(page, /<SkillDepthContext\.Provider value=\{depthApi\}>/);
 		const note = renderToStaticMarkup(<DepthUndoNote label="Chain rule is now needed at Derive." onUndo={() => {}} onDismiss={() => {}} />);
