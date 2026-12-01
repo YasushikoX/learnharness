@@ -61,7 +61,7 @@ authStore.setAuthVar("ANTHROPIC_API_KEY", "synthetic-ui-screenshot-fixture-key")
 const weight = (w: SkillWeightValue) => ({ w, by: "model" as const });
 // WP8: Quiz 3 (said in Short question), the old exam date read as "Exam", an undated lab report, one self-report, and a
 // pending syllabus proposal, so the Upcoming list, its proposal and the Ask cards all show
-const { quiz3, calvinReport, dayIso, classPosition, lightDepth } = stampClassFacts(day);
+const { quiz3, calvinReport, dayIso, classPosition, lightDepth, gradientDepth } = stampClassFacts(day);
 const courses: CourseRecord[] = [
 	{
 		id: ids.biology, title: "AP Biology: Cellular Energetics", createdAt, updatedAt, status: "active",
@@ -89,6 +89,8 @@ const courses: CourseRecord[] = [
 			sk_glycolysis: { depth: "derive" as const, source: "exams" as const, reason: "Exam 2024 task 3 asks to derive the net ATP yield", updatedAt },
 			sk_citric: { depth: "apply" as const, source: "estimated" as const, updatedAt },
 			sk_light: lightDepth,
+			// S4: the practice session's Feedback lowered it to apply (the exams ask to derive it)
+			sk_gradient: gradientDepth,
 		},
 		examConditions: { aids: ["formula sheet"], minutes: 90, format: { open: 0.85, mc: 0.15 }, source: "exams" as const, updatedAt },
 		assessmentProposal: {
@@ -106,6 +108,8 @@ const courses: CourseRecord[] = [
 		// WP11: how the class is taught (two of the notes were written in the practice and Ask transcripts)
 		teachingNotes: uiTeachingNotes(day),
 		material: "memorization",
+		// S4: the practice session's Feedback set the problem size
+		difficulty: "short",
 	},
 	{
 		id: ids.calculus, title: "Calculus I", createdAt, updatedAt: createdAt, status: "active",

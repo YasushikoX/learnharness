@@ -36,6 +36,7 @@ const { createAskAgent } = await import("../src/agent/ask-agent.ts");
 const { askSystemPrompt } = await import("../src/agent/ask-prompt.ts");
 const { classFactsTools, feedbackApplyTool } = await import("../src/agent/tools/class-facts.ts");
 const { ClassChangeView, FeedbackChangesView, classChangeLines } = await import("../components/class-change-card.tsx");
+const { partShows } = await import("../components/transcript-rows.ts");
 const undoRoute = await import("../app/api/chats/[id]/class-changes/[toolCallId]/route.ts");
 const changesRoute = await import("../app/api/chats/[id]/class-changes/route.ts");
 
@@ -447,6 +448,8 @@ describe("the cards", () => {
 		assert.doesNotMatch(partly, /Undo all/);
 		assert.equal((partly.match(/data-testid="feedback-change-undo"/g) ?? []).length, 1);
 		assert.match(partly, /Undone or changed since\.[\s\S]*Undone\./);
+		assert.equal(partShows({ type: "tool-feedback_apply", state: "output-available" } as never), true, "the card shows in the transcript");
+		assert.equal(partShows({ type: "tool-feedback_apply", state: "input-available" } as never), false);
 		const all = renderToStaticMarkup(<FeedbackChangesView changes={list as never} status="undone" rowStatus={["changed", "changed", "changed"]} onUndoAll={() => {}} onUndoRow={() => {}} />);
 		assert.match(all, /Undid 3 changes/);
 		assert.doesNotMatch(all, /feedback-change-undo"/);

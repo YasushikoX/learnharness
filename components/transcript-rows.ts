@@ -56,6 +56,8 @@ const CHANGE_TOOLS: ReadonlySet<string> = new Set([
 	// class redesign phase 1 (S5): depth and exam conditions
 	"skill_depth_set",
 	"assessment_conditions_set",
+	// class redesign phase 1 (S4): what one feedback changed (a grouped card)
+	"feedback_apply",
 ]);
 
 /** Tools that pose a question: the dock shows them live, the transcript only once answered. */

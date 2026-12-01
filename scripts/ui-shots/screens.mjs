@@ -380,7 +380,10 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		// WP11: Feedback in a practice session: the card in the transcript, the revealed fact, and the popover open
 		await visit(`/chat/${ids.practice}`, testId("practice-dock"));
 		await (await visible(testId("teaching-feedback"))).evaluate(node => node.scrollIntoView({ block: "start" }));
-		await capture(70, "practice-feedback", "Practice: the learner's Feedback saved to the class notes (Undo, Open class page), then I don't know: the fact revealed with a hook.");
+		await capture(70, "practice-feedback", "Practice: the learner's Feedback, then the tutor's grouped card (Applied 3 changes · Undo all) and its one-line reply.");
+		// class redesign phase 1 (S4): the grouped card close up, and the Feedback with the tutor's reply
+		await capture(82, "feedback-applied-card", "S4: one Feedback, three changes: problem size (this session too), the proton gradient at apply (the exams ask to derive it), a teaching note; Undo all and a row Undo each.", testId("feedback-changes"));
+		await capture(83, "feedback-reply", "S4: the Feedback card, the grouped changes and the tutor's one-line \"Got it:\" reply naming what changed.", { around: [testId("teaching-feedback"), testId("feedback-changes")], pad: 120 });
 		await visit(`/chat/${ids.practice}?feedback=1`, testId("feedback-popover"));
 		await capture(71, "feedback-popover", "Feedback beside Finish: what should change, This class (only in practice) or Only this session.", { around: [testId("session-feedback"), testId("feedback-popover")], pad: 24 });
 		await page.setViewport(narrow);
