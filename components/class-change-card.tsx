@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
-import { dayLabel, difficultyInfo, isClassMaterial, isDifficulty, KIND_LABELS, MATERIAL_LABELS, modeLabel, STANCE_LABELS, WEIGHT_LABELS, type Assessment, type ClassPosition, type Lecture, type SkillWeightValue, type TeachingNoteMode } from "@/src/core";
+import { conditionsLines, conditionsSummary, dayLabel, DEPTH_LABELS, difficultyInfo, isClassMaterial, isDifficulty, KIND_LABELS, MATERIAL_LABELS, modeLabel, STANCE_LABELS, WEIGHT_LABELS, type Assessment, type ClassPosition, type Depth, type ExamConditions, type Lecture, type SkillWeightValue, type TeachingNoteMode } from "@/src/core";
 import { RotateCcwIcon } from "lucide-react";
 import { useNotifyHub } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -32,7 +32,14 @@ export type ClassChangeData =
 	| { kind: "note"; courseId: string; noteId: string; before: { title: string; date: string }; after: { title: string; date: string } }
 	// WP11: a class teaching note (Short question, a session's tutor, a session's Feedback), and focus / skip
 	| { kind: "teaching-note"; courseId: string; action: "added" | "updated" | "removed"; before: { text: string; mode?: TeachingNoteMode } | null; after: { text: string; mode?: TeachingNoteMode } | null }
-	| { kind: "focus"; courseId: string; before: Record<string, "focus" | "skip" | null>; after: Record<string, "focus" | "skip" | null>; names: Record<string, string> };
+	| { kind: "focus"; courseId: string; before: Record<string, "focus" | "skip" | null>; after: Record<string, "focus" | "skip" | null>; names: Record<string, string> }
+	// WP11 review 1, finding 11: a skill-map re-draft with the learner's words (Undo cancels it or restores the earlier proposal)
+	| { kind: "redraft"; courseId: string; requestId: string; instruction: string; previous: { createdAt: string } | null }
+	// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
+	| { kind: "depth"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: Record<string, DepthEntry | null>; after: Record<string, DepthEntry | null>; names: Record<string, string> }
+	| { kind: "conditions"; courseId: string; assessmentId?: string; assessmentTitle?: string; before: ExamConditions | null; after: ExamConditions | null };
+
+type DepthEntry = { depth: Depth; source: "estimated" | "exams" | "learner"; reason?: string };
 
 const FIELD_LABELS: Record<"title" | "language" | "pace" | "folder" | "material" | "difficulty", string> = { title: "Class name", language: "Class language", pace: "Class pace", folder: "Folder", material: "Class material", difficulty: "Problem size" };
 const LANGUAGE_NAMES: Record<string, string> = { en: "English", nb: "Norwegian" };
@@ -88,12 +95,45 @@ export function classChangeLines(change: ClassChangeData, now: number = Date.now
 	if (change.kind === "teaching-note") {
 		const n = change.after ?? change.before!;
 		const verb = change.action === "added" ? "Saved to class notes" : change.action === "updated" ? "Changed · Teaching note" : "Removed · Teaching note";
-		return { eyebrow: verb, title: n.text, lines: [n.mode ? `Followed ${modeLabel(n.mode)}` : "Every session of this class follows it"] };
+		// WP11 review 1, finding 15: a removed note's scope is in the past tense (the class no longer follows it)
+		const scope = change.action === "removed"
+			? n.mode ? `Was followed ${modeLabel(n.mode)}; no session follows it now` : "Sessions of this class no longer follow it"
+			: n.mode ? `Followed ${modeLabel(n.mode)}` : "Every session of this class follows it";
+		return { eyebrow: verb, title: n.text, lines: [scope] };
+	}
+	if (change.kind === "redraft") {
+		return {
+			eyebrow: "Skill map · Re-draft",
+			title: change.instruction,
+			// class redesign phase 1: the new map activates as it lands, so Undo can only stop it while it drafts
+			lines: [change.previous ? "Replaces the proposal that was waiting; Undo puts it back" : "Becomes the class's map as soon as it is ready (Skill map); Undo stops it while it drafts"],
+		};
 	}
 	if (change.kind === "focus") {
 		const entries = Object.entries(change.after);
 		const word = (s: "focus" | "skip" | null) => (s === "skip" ? "Skipped" : s === "focus" ? "First in Next up" : "Back to normal");
 		return { eyebrow: "What is taught", title: entries.map(([id]) => change.names[id] ?? id).join(", "), lines: [...new Set(entries.map(([, s]) => word(s)))] };
+	}
+	if (change.kind === "depth") {
+		const entries = Object.entries(change.after);
+		const word = (e: DepthEntry | null) => (e ? DEPTH_LABELS[e.depth] : "Back to the exams");
+		const wasWord = (e: DepthEntry | null | undefined) => (e ? DEPTH_LABELS[e.depth] : null);
+		return {
+			eyebrow: change.assessmentTitle ? `Depth · ${change.assessmentTitle}` : "Depth",
+			title: entries.map(([id]) => change.names[id] ?? id).join(", "),
+			lines: entries.map(([id, e]) => {
+				const was = wasWord(change.before[id]);
+				return `${change.names[id] ?? id}: ${word(e)}${was && (!e || e.depth !== change.before[id]!.depth) ? ` (was ${was})` : ""}`;
+			}),
+		};
+	}
+	if (change.kind === "conditions") {
+		const lines = conditionsLines(change.after);
+		return {
+			eyebrow: change.assessmentTitle ? `How it is sat · ${change.assessmentTitle}` : "How exams are sat",
+			title: change.after ? conditionsSummary(change.after) || "No conditions" : "Conditions removed",
+			lines: change.after ? lines : change.before ? [`Was: ${conditionsSummary(change.before) || "nothing"}`] : [],
+		};
 	}
 	if (change.kind === "note") {
 		const moved = change.before.date !== change.after.date ? [`Was ${day(change.before.date)}`] : [];

@@ -74,8 +74,9 @@ import { resolveDifficulty } from "../core/difficulty.ts";
 import { materialsForTurn } from "./materials.ts";
 import { ensureSketchPngs, hintPagesFor, normalizePhotoSketch, persistInputSketch, resolveSketchRef, sketchImagesFor } from "./sketches.ts";
 import { courseForTurn, titleAskConversation } from "./courses.ts";
-import { addTeachingNote, classNotesUpdateFor } from "./class-notes.ts";
-import { noteModeOf } from "../core/class-notes.ts";
+import { addTeachingNote, classNotesUpdateFor, feedbackNoteId, heldFeedbackOf, holdFeedback, releaseHeldFeedback, revertTeachingNoteChange, teachingNoteChangeStatus } from "./class-notes.ts";
+import { noteModeOf, type TeachingNoteChange } from "../core/class-notes.ts";
+import { assertFeedbackAllowed, feedbackMarkerFor, feedbackSeen, type ChatInput } from "../core/input-events.ts";
 import { COURSE_MODE_EXTRACTS } from "../core/course-session.ts";
 import { finishLessonTool, finishSessionTool } from "../agent/tools/course.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
@@ -158,6 +159,28 @@ const imageModel = () => effectiveSettings().models.image;
 /** WP11: the learner inputs a class-notes change rides (server/class-notes.ts classNotesUpdateFor). Never a steer, a
  *  retry or a recovery: those re-run or continue a turn and must not change what it reads. */
 const NOTE_DELIVERY_INPUTS: ReadonlySet<string> = new Set(["text", "answer", "thinking", "next", "dispute", "finish", "feedback", "continue", "plugin-question-answer", "plugin-problem-submission"]);
+
+/** WP11: write the note a Feedback's "This class" saves (idempotent with its request id: core feedbackNoteId). */
+function saveFeedbackNote(chatId: string, record: { course?: { courseId: string; mode: string } }, input: Extract<ChatInput, { type: "feedback" }>): { ok: true; value: { change: TeachingNoteChange; courseId: string; mode?: string } } | { ok: false; status: number; error: string } {
+	const link = record.course;
+	if (!link) return { ok: false, status: 400, error: "feedback input is a class-session affordance" };
+	const family = noteModeOf(link.mode);
+	const mode = input.onlyThisMode && family && family !== "all" ? family : undefined;
+	const out = addTeachingNote(link.courseId, { text: input.text, source: "session", ...(mode ? { mode } : {}), chatId, ...(input.requestId ? { id: feedbackNoteId(chatId, input.requestId) } : {}) });
+	return out.ok ? { ok: true, value: { change: out.value, courseId: link.courseId, ...(mode ? { mode } : {}) } } : out;
+}
+
+/** WP11 review 1, finding 1: take a Feedback's note back when its card could not be saved (only while the class still
+ *  holds exactly what it wrote; a failure is logged, the note then shows on the class page with its own delete). */
+function rollBackFeedbackNote(chatId: string, saved: { courseId: string; change: unknown }): void {
+	try {
+		const change = saved.change as TeachingNoteChange;
+		const course = stores.courseStore.getCourse(saved.courseId);
+		if (course && teachingNoteChangeStatus(course, change) === "applied") revertTeachingNoteChange(saved.courseId, change);
+	} catch (err) {
+		console.error(`[chat ${chatId}] feedback note not rolled back:`, err);
+	}
+}
 
 const jobRunner = createJobRunner({
 	chatStore: stores.chatStore,
@@ -629,18 +652,30 @@ export async function handleChatInput(
 				appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages }, outcome);
 			} else appends = submission.finish({ id: chatId, kind: record.kind, messages: record.messages });
 		} else {
-			// WP11: "This class" saves the feedback to the class's teaching notes first, so its card can offer Undo. Checked
-			// before the write: a running turn or an open question refuses it with nothing saved.
-			if (input.type === "feedback" && input.scope === "class") {
-				if (isTurnRunning(chatId)) return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
-				inputAppends(record, input); // the same refusals the marker gets, before anything is written
-				const link = record.course!;
-				const family = noteModeOf(link.mode);
-				const mode = input.onlyThisMode && family && family !== "all" ? family : undefined;
-				const out = addTeachingNote(link.courseId, { text: input.text, source: "session", ...(mode ? { mode } : {}), chatId });
-				if (!out.ok) return Response.json({ error: out.error }, { status: out.status });
-				input = { ...input, saved: { change: out.value, courseId: link.courseId, ...(mode ? { mode } : {}) } };
+			if (input.type === "feedback") {
+				assertFeedbackAllowed(record);
+				// WP11 review 1, finding 1: a retry of a Feedback that already landed (its request id) changes nothing
+				if (feedbackSeen(record, input.requestId)) return settledTurnResponse();
+				// WP11 review 1, finding 8: over an open question the Feedback is HELD (its answer must stay next to its call):
+				// saved to the class now ("This class"), shown as its card, and carried into the transcript by the next learner
+				// input, after it. No turn: the tutor reads it with the answer. Synchronous from the checks to the writes.
+				if (hasUnresolvedQuestion(record.messages)) {
+					if (isTurnRunning(chatId)) return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+					const saved = input.scope === "class" ? saveFeedbackNote(chatId, record, input) : null;
+					if (saved && !saved.ok) return Response.json({ error: saved.error }, { status: saved.status });
+					const marker = feedbackMarkerFor(saved?.ok ? { ...input, saved: saved.value } : input);
+					try {
+						if (!holdFeedback(chatId, marker)) return Response.json({ error: "Unknown chat" }, { status: 404 });
+					} catch (err) {
+						if (saved?.ok) rollBackFeedbackNote(chatId, saved.value);
+						console.error(`[chat ${chatId}] held feedback not saved:`, err);
+						return new Response("Your feedback could not be saved. Please try again.", { status: 500 });
+					}
+					emit("record-changed", { chatId });
+					return settledTurnResponse();
+				}
 			}
+			// (a Feedback's note is written only after this request owns the turn: below, after beginTurn)
 			appends = input.type === "steers"
 				? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
 				: inputAppends(record, input);
@@ -717,6 +752,23 @@ export async function handleChatInput(
 	const activeTimeline = startTimeline();
 	activeTimeline.begin();
 
+	// WP11 review 1, finding 1: "This class" writes its note only now that this request owns the turn (a refusal above
+	// changed nothing), with an id from the request id (a retry finds it instead of adding a second); a failed write-ahead
+	// below takes it back, so the note and its card land together or not at all.
+	let feedbackNote: { courseId: string; change: TeachingNoteChange } | undefined;
+	if (input.type === "feedback" && input.scope === "class") {
+		const saved = saveFeedbackNote(chatId, record, input);
+		if (!saved.ok) return Response.json({ error: saved.error }, { status: saved.status });
+		feedbackNote = { courseId: saved.value.courseId, change: saved.value.change as TeachingNoteChange };
+		input = { ...input, saved: saved.value };
+		try { appends = inputAppends(record, input); }
+		catch (err) {
+			rollBackFeedbackNote(chatId, saved.value);
+			if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
+			throw err;
+		}
+	}
+
 	// Placement grading (fork addition, 2026-11-24): grade no-sketch placement answers
 	// inside the turn lock right before write-ahead persistence and append the live DAG frontier status.
 	// Sketched placement answers are graded right after `read_sketch` succeeds.
@@ -791,6 +843,17 @@ export async function handleChatInput(
 		endTurn(chatId);
 		return new Response(sideBudgetError().message, { status: 400 });
 	}
+	// WP11 review 1, finding 8: Feedback held while a question was open rides the first learner input after it, behind
+	// that input (an answer's result stays next to its call), so the tutor reads it with the answer
+	let heldDelivered: string[] = [];
+	if (NOTE_DELIVERY_INPUTS.has(input.type) && !hasUnresolvedQuestion([...record.messages, ...appends])) {
+		const present = new Set([...record.messages, ...appends].map((m) => m.id));
+		const held = heldFeedbackOf(stores.chatStore.getChat(chatId) ?? record).filter((m) => !present.has(m.id));
+		if (held.length > 0) {
+			appends = [...appends, ...held];
+			heldDelivered = held.map((m) => m.id);
+		}
+	}
 	// WP11: the class's teaching notes changed since this session knew them (the class page, Short question, another
 	// session): one hidden note rides this input, after it (an answer's result stays adjacent to its call), so the
 	// session follows the change from this turn on while its system prompt stays the one it was born with.
@@ -820,8 +883,12 @@ export async function handleChatInput(
 		}
 	} catch (err) {
 		console.error(`[chat ${chatId}] write-ahead persist failed:`, err);
+		// WP11 review 1, finding 1: the Feedback's note goes with its card (a retry with the same request id writes both)
+		if (feedbackNote) rollBackFeedbackNote(chatId, feedbackNote);
 		return new Response("Your input could not be saved. Please try again.", { status: 500 });
 	}
+	try { releaseHeldFeedback(chatId, heldDelivered); }
+	catch (err) { console.error(`[chat ${chatId}] held feedback not released (it is in the transcript; a later input skips it):`, err); }
 	// Visibility bookkeeping is not the canonical save. Its failure must
 	// neither misreport a saved input as lost nor prevent the turn running.
 	try {

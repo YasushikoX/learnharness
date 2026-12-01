@@ -14,7 +14,7 @@ import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type LhMarkerMessage, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { derivePlanStatuses, resolveLessonLanguage, sessionProgress, type LessonLanguage } from "@/src/core";
 import { keyPointMarksOf } from "@/src/core";
@@ -1592,13 +1592,23 @@ export function Chat({
 			if (statsRequest.current === request) statsRequest.current = null;
 		}
 	}, [readStats]);
+	// WP11 review 1, finding 8: Feedback given while a question is open waits on the server (the chat's settings) until
+	// the answer carries it into the transcript; its card shows at the transcript's end meanwhile
+	const [heldFeedback, setHeldFeedback] = useState<readonly LhMarkerMessage[]>(() => initialSession?.settings?.heldFeedback ?? []);
 	const refreshSessionLanguage = useCallback(() => {
 		const gen = chatSettingsGeneration(chatId);
 		fetchChatSettings(chatId)
 			.then((b) => {
 				if (chatSettingsGeneration(chatId) !== gen) return;
 				setSessionLanguage(resolveLessonLanguage(b.settings));
+				setHeldFeedback(b.settings?.heldFeedback ?? []);
 			})
+			.catch(() => {});
+	}, [chatId]);
+	const refreshHeldFeedback = useCallback(() => {
+		fetch(`/api/chats/${encodeURIComponent(chatId)}?view=settings`, { cache: "no-store" })
+			.then((r) => (r.ok ? (r.json() as Promise<{ settings?: { heldFeedback?: LhMarkerMessage[] } }>) : null))
+			.then((b) => { if (b) setHeldFeedback(b.settings?.heldFeedback ?? []); })
 			.catch(() => {});
 	}, [chatId]);
 	useEffect(() => {
@@ -1862,6 +1872,7 @@ export function Chat({
 		// server's). Busy states ignore it: a running turn owns the view,
 		// and the write is 409-guarded against exactly that anyway.
 		if (p.chatId !== chatId) return;
+		refreshHeldFeedback();
 		if (localStreamRef.current || turnInFlightRef.current) return;
 		void syncFromServer();
 	});
@@ -2103,9 +2114,15 @@ export function Chat({
 						<SessionFeedback
 							mode={courseMode}
 							busy={busy}
-							blocked={pending ? "Answer or dismiss the open question first" : null}
+							// WP11 review 1, finding 8: open over a question too: it is held for the answer, and the dock keeps its draft
+							blocked={null}
+							heldForQuestion={!!pending || !!pendingPlugin}
 							onStop={abortInFlightTurn}
-							onSave={(d) => send({ type: "feedback", text: d.text, scope: d.scope, ...(d.onlyThisMode ? { onlyThisMode: true } : {}) })}
+							onSave={async (d) => {
+								const ok = await send({ type: "feedback", text: d.text, scope: d.scope, requestId: d.requestId, ...(d.onlyThisMode ? { onlyThisMode: true } : {}) });
+								refreshHeldFeedback();
+								return ok;
+							}}
 						/>
 					)}
 					{course && !askSession && (
@@ -2383,7 +2400,10 @@ export function Chat({
 													case "tool-lecture_note_update":
 													case "tool-class_note_save":
 													case "tool-class_note_remove":
-													case "tool-skill_focus_set": {
+													case "tool-skill_focus_set":
+													case "tool-skill_map_redraft":
+													case "tool-skill_depth_set":
+													case "tool-assessment_conditions_set": {
 														// WP8, WP9: a Short question change, as a card with Undo; a refused call shows nothing
 														const change = (part.output as { change?: ClassChangeData } | undefined)?.change;
 														return part.state === "output-available" && change && part.toolCallId ? <ClassChangeCard key={pk} chatId={chatId} toolCallId={part.toolCallId} change={change} /> : null;
@@ -2442,6 +2462,10 @@ export function Chat({
 							    turnInFlight: the same state
 							    entered by external discovery (wake) / the poll
 							    fallback. Never collapsible itself. */}
+							{/* WP11 review 1, finding 8: Feedback held for the open question's answer (not in the transcript yet) */}
+							{heldFeedback.filter((m) => !nativeMessages.some((n) => n.id === m.id)).map((m) => (
+								<TeachingFeedbackCard key={m.id} chatId={chatId} held data={{ ...(m.details as { text: string; scope: "class" | "session"; mode?: string; courseId?: string }), markerId: m.id }} />
+							))}
 							{/* Compaction (owner round 15): the same register as the
 						    thinking placeholder — a visible session-wide state while
 						    the summarizer holds the model gate. Mutually exclusive with

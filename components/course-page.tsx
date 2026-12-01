@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, InfoIcon, LockIcon, PanelRightIcon, PencilIcon } from "lucide-react";
 import {
 	COURSE_MODE_LABEL,
+	DEPTH_LABELS,
 	courseProgressPercent,
 	dayLabel,
 	STANCE_LABELS,
@@ -29,6 +30,7 @@ import {
 	type CourseMode,
 	type CourseSkillView,
 	type CourseView,
+	type Depth,
 	type DraftSkill,
 	type Pace,
 	type PlanNodeStatus,
@@ -45,6 +47,7 @@ import { Hint } from "@/components/ui/hint";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
 import { ExamPlanSection, WeightEditContext, WeightEditor, WeightNote } from "@/components/exam-plan";
 import { SkillMap } from "@/components/skill-map";
+import { DepthEditor, DepthPill, DepthUndoNote, SkillDepthContext, useSkillDepthEdits } from "@/components/skill-depth";
 import { SidebarToggle } from "@/components/sidebar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -213,7 +216,8 @@ const ROW_NAME = "[--lh-prose-size:var(--text-body)] [--lh-prose-leading:calc(20
 
 /**
  * The "Choose skills" practice mode (owner, 2026-11-14): while `choosing`, a tap on a skill row ticks it instead of
- * opening it, and the rows that can be practiced (learned or next-up, not locked) can be ticked.
+ * opening it, and the rows that can be practiced can be ticked: any skill not skipped (class redesign phase 1: a locked skill
+ * too; its prerequisites are advice, not a lock).
  */
 const SkillListContext = createContext<{
 	/** The learned skills' ids: a prerequisite chip shows a check for them and a lock for the rest. */
@@ -297,17 +301,26 @@ function SkillRow({
 				) : (
 					<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
 				)}
-				<span className={cn("min-w-0 flex-1 truncate", ROW_NAME)}>
+				{/* the name keeps a floor: the markers after it (said, skipped, lock, due, depth) give way first */}
+				<span className={cn("min-w-28 flex-1 truncate", ROW_NAME)}>
 					<RichLine>{skill.name}</RichLine>
 				</span>
 				{skill.selfReport && (
 					// WP8: a quiet marker for what the learner said (the detail says it in words, with its date)
-					<span className="shrink-0 text-meta text-muted-foreground" title={selfReportLabel(skill.selfReport.stance)} data-testid={`skill-said-${skill.id}`}>
+					<span className="min-w-0 truncate text-meta text-muted-foreground" title={selfReportLabel(skill.selfReport.stance)} data-testid={`skill-said-${skill.id}`}>
 						said: {STANCE_LABELS[skill.selfReport.stance]}
+					</span>
+				)}
+				{skill.focus === "skip" && (
+					// WP11 review 1, finding 4: the row says it is skipped wherever it shows (the narrowed list too)
+					<span className="shrink-0 text-meta text-muted-foreground" data-testid={`skill-skipped-${skill.id}`}>
+						skipped
 					</span>
 				)}
 				{!skill.learned && skill.missing.length > 0 && <LockIcon role="img" aria-label="locked" data-testid={`skill-lock-${skill.id}`} className="size-3.5 shrink-0 text-muted-foreground" />}
 				{isDue(skill, now) && <DueChip />}
+				{/* a skipped skill is not taught until it is un-skipped: no depth pill on its row (its detail keeps the menu) */}
+				{skill.focus !== "skip" && <DepthPill skill={skill} />}
 				<span className="w-24 shrink-0">
 					<UnderstandingBar skill={skill} now={now} className="mt-0" />
 				</span>
@@ -375,6 +388,7 @@ function SkillRow({
 							)}
 						</p>
 					)}
+					<DepthEditor skill={skill} />
 					<WeightEditor skill={skill} />
 					<SkillTerms skillId={skill.id} />
 					<div className="max-h-[2.6rem] overflow-hidden [&_p]:line-clamp-2" data-testid={`skill-statement-${skill.id}`}>
@@ -469,6 +483,11 @@ function DraftReview({
 			<div className={PAGE_HEAD}>
 				Draft skill map · {draft.skills.length} skills{reusedCount > 0 ? ` · ${reusedCount} reused` : ""}
 			</div>
+			{/* class redesign phase 1: a draft becomes the class's map as it lands; one still here could not (it no longer
+			    fits the skills ledger, or its mapping cannot be read), so it waits for the learner's Approve or changes */}
+			<p className="mb-2 text-xs text-muted-foreground" data-testid="draft-not-activated">
+				This map could not become the class&apos;s map on its own. Look it over, then approve it or ask for changes.
+			</p>
 			{draft.feedback && <p className="mb-2 text-xs text-muted-foreground">Answering: “{draft.feedback}”</p>}
 			<p className="mb-3 font-prose text-(length:--lh-prose-size) leading-relaxed">{draft.summary}</p>
 			{/* UI round 1b: the draft's skills as hairline rows inside the one card, not boxes in a box */}
@@ -642,8 +661,29 @@ export function CourseBody({
 	// To review, the rest in Learning or Known (the counts elsewhere still read data.known / data.learning).
 	const fromElsewhere = new Set(data.contextCheck);
 	const toReview = new Set(data.review);
-	const learning = data.learning.filter((id) => !fromElsewhere.has(id) && !toReview.has(id));
-	const known = data.known.filter((id) => !fromElsewhere.has(id) && !toReview.has(id));
+	// WP11 review 1, finding 4: a skipped skill shows once, in Skipped, with Un-skip (never a Learn or Practice button)
+	const skippedIds = new Set(skills.filter((s) => s.focus === "skip").map((s) => s.id));
+	const unskipped = (ids: readonly string[]) => ids.filter((id) => !skippedIds.has(id));
+	const learning = data.learning.filter((id) => !fromElsewhere.has(id) && !toReview.has(id) && !skippedIds.has(id));
+	const known = data.known.filter((id) => !fromElsewhere.has(id) && !toReview.has(id) && !skippedIds.has(id));
+	const contextList = unskipped(data.contextCheck);
+	const lockedList = unskipped(data.locked);
+	const skippedList = skills.filter((s) => skippedIds.has(s.id)).map((s) => s.id);
+	const [unskipError, setUnskipError] = useState<string | null>(null);
+	const [unskipping, setUnskipping] = useState(false);
+	const unskip = async (skillId: string) => {
+		setUnskipping(true);
+		setUnskipError(null);
+		try {
+			const res = await fetch(`/api/courses/${course.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skillFocus: { [skillId]: null } }) });
+			if (!res.ok) setUnskipError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Could not un-skip it (${res.status})`);
+		} catch {
+			setUnskipError("Could not reach the server — try again.");
+		} finally {
+			setUnskipping(false);
+			onChanged?.();
+		}
+	};
 	const fadingCount = data.plan.reviewFading ?? 0;
 	const dueNowCount = data.review.length - fadingCount;
 	const [allMissed, setAllMissed] = useState(false);
@@ -658,12 +698,13 @@ export function CourseBody({
 	const now = useNow();
 	const [selection, setSelection] = useState<SkillSelection>(NO_SELECTION);
 	const [showMap, setShowMap] = useState(false);
-	// "Choose skills" (owner, 2026-11-14): tick skills, then one practice session on them. Locked skills cannot be ticked.
+	// "Choose skills" (owner, 2026-11-14): tick skills, then one practice session on them. Class redesign phase 1: a locked
+	// skill can be ticked too (the server practices it; what it builds on is advice). A skipped one cannot.
 	const [choosing, setChoosing] = useState(false);
 	const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
 	const canChoose = (id: string) => {
 		const s = byId.get(id);
-		return s !== undefined && (s.learned || s.missing.length === 0);
+		return s !== undefined && s.focus !== "skip";
 	};
 	const toggleChosen = (id: string) =>
 		setChosen((prev) => {
@@ -740,12 +781,21 @@ export function CourseBody({
 			{practiceOnly(s)}
 		</>
 	);
+	/** WP11 review 1, finding 4: a skipped skill starts nothing until it is un-skipped. */
+	const unskipAction = (s: CourseSkillView) => (
+		<button type="button" className={cn(BTN, "lh-touch")} disabled={busy || unskipping} data-testid={`unskip-${s.id}`} onClick={() => void unskip(s.id)}>
+			Un-skip
+		</button>
+	);
 	/** The flat list's per-row button: the same one the section the skill would sit in shows. */
 	const actionsFor = (s: CourseSkillView) => {
+		if (skippedIds.has(s.id)) return unskipAction(s);
 		if (contextIds.has(s.id)) return contextActions(s);
 		if (nextUpIds.has(s.id)) return learnPractice(s);
 		if (s.learned && !s.known) return practiceLearnAgain(s);
 		if (s.learned && s.known) return practiceOnly(s);
+		// class redesign phase 1: a locked skill may be learned or practiced (the row says what it builds on)
+		if (!s.learned && s.missing.length > 0) return learnPractice(s);
 		return undefined;
 	};
 	const draftNames = new Map((course.draft?.skills ?? []).map((s) => [s.key, s.name]));
@@ -961,16 +1011,16 @@ export function CourseBody({
 								</details>
 							)}
 
-							{data.contextCheck.length > 0 && (
+							{contextList.length > 0 && (
 								<section data-testid="course-context-check">
 									<div className={SECTION_HEAD}>
-										From another class<span className={HEAD_COUNT}>{data.contextCheck.length}</span>
+										From another class<span className={HEAD_COUNT}>{contextList.length}</span>
 									</div>
 									<p className="mb-2 text-xs text-muted-foreground">
 										You already have these from another course. A short check confirms each one works the same way here — optional, nothing is locked behind it.
 									</p>
 									<RowList>
-										{list(data.contextCheck).map((s) => (
+										{list(contextList).map((s) => (
 											<SkillRow key={s.id} skill={s} names={names} now={now} actions={contextActions(s)} />
 										))}
 									</RowList>
@@ -1006,13 +1056,28 @@ export function CourseBody({
 								</section>
 							)}
 
-							{data.locked.length > 0 && (
+							{skippedList.length > 0 && (
+								<section data-testid="course-skipped">
+									<div className={SECTION_HEAD}>
+										Skipped<span className={HEAD_COUNT}>{skippedList.length}</span>
+									</div>
+									<p className="mb-2 text-xs text-muted-foreground">Left out of Next up, lessons, practice and reviews of this class until you un-skip them.</p>
+									{unskipError && (
+										<p role="alert" className="mb-2 text-xs text-error" data-testid="unskip-error">
+											{unskipError}
+										</p>
+									)}
+									<RowList>{list(skippedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={unskipAction(s)} />)}</RowList>
+								</section>
+							)}
+
+							{lockedList.length > 0 && (
 								<details data-testid="course-locked" className="group">
 									<summary className={cn(SECTION_HEAD, DETAILS_HEAD)}>
 										<ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
-										Locked<span className={HEAD_COUNT}>{data.locked.length}</span>
+										Locked<span className={HEAD_COUNT}>{lockedList.length}</span>
 									</summary>
-									<RowList>{list(data.locked).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} />)}</RowList>
+									<RowList>{list(lockedList).map((s) => <SkillRow key={s.id} skill={s} names={names} now={now} actions={learnPractice(s)} />)}</RowList>
 								</details>
 							)}
 
@@ -1238,6 +1303,18 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		},
 		[courseId, refresh],
 	);
+	// How deep the class needs a skill (class redesign phase 1, S5): the learner's own entry, with an Undo note.
+	const depthEdits = useSkillDepthEdits(courseId, () => void refresh(), setError);
+	const depthApi = useMemo(
+		() => ({
+			set: (skillId: string, depth: Depth | null) => {
+				const name = data.skills.find((s) => s.id === skillId)?.name ?? "The skill";
+				void depthEdits.set(skillId, depth, depth ? `${name} is now needed at ${DEPTH_LABELS[depth]}.` : `${name} follows the exams again.`);
+			},
+			busy: depthEdits.busy,
+		}),
+		[data.skills, depthEdits],
+	);
 	// The sidebar's Today opens a lesson's pace dialog through ?learn=<skill id>.
 	const wantedLearn = useSearchParams().get("learn");
 	useEffect(() => {
@@ -1433,6 +1510,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 						/>
 					)}
 					<WeightEditContext.Provider value={(id, w) => void editWeight(id, w)}>
+					<SkillDepthContext.Provider value={depthApi}>
+						{depthEdits.last && <DepthUndoNote label={depthEdits.last.label} busy={depthEdits.busy} onUndo={() => void depthEdits.undo()} onDismiss={depthEdits.dismiss} />}
 						<CourseBody
 							data={data}
 							busy={busy}
@@ -1480,6 +1559,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 								approveLeaving: () => void call(`/api/courses/${courseId}/approve`, { leaveUnassigned: true }),
 							}}
 						/>
+					</SkillDepthContext.Provider>
 					</WeightEditContext.Provider>
 				</div>
 			</div>

@@ -24,11 +24,13 @@ import { courseView, parseFolderField, parseTitleField, renameCourse, setCourseF
 import { classLectures, createLecture, deleteLecture, lectureLinksStale, revertLectureChange, revertPositionChange, setClassPosition, updateLecture } from "./lectures.ts";
 import { getLectureNote, listLectureNotes, restoreLectureNoteFields, updateLectureNote } from "./lecture-notes.ts";
 import { stores } from "./stores.ts";
-import { addTeachingNote, removeTeachingNote, revertTeachingNoteChange, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNoteChangeStatus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
+import { addTeachingNote, heldFeedbackOf, removeTeachingNote, revertTeachingNoteChange, setCourseDifficulty, setCourseMaterial, setSkillFocus, teachingNoteChangeStatus, teachingNotesOf, updateTeachingNote } from "./class-notes.ts";
 import { isClassMaterial, noteModeOf, TEACHING_FEEDBACK_MARKER, type TeachingNoteChange } from "../core/class-notes.ts";
 import { isDifficulty, DIFFICULTIES } from "../core/difficulty.ts";
 import { sanitizeSkillFocus, type SkillFocusState } from "../core/skill-focus.ts";
-import { startCourseDraft } from "./courses.ts";
+import { draftRequestState, startCourseDraft, undoDraftRequest } from "./courses.ts";
+import { conditionsChangeStatus, depthChangeStatus, revertConditionsChange, revertDepthChange, setConditions, setSkillDepths } from "./class-depth.ts";
+import type { Depth } from "../core/depth.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 
 /**
@@ -173,17 +175,28 @@ export function changeStatus(course: CourseRecord, change: ClassChange): ChangeS
 			const held = sanitizeSkillFocus(course.skillFocus);
 			return Object.entries(change.after).every(([id, s]) => (held[id]?.state ?? null) === s) ? "applied" : "changed";
 		}
+		// review 1, finding 11: while it runs, or while its proposal is the one waiting
+		case "redraft":
+			return draftRequestState(course.id, change.requestId) === "gone" ? "changed" : "applied";
+		// class redesign phase 1 (S5)
+		case "depth":
+			return depthChangeStatus(course, change);
+		case "conditions":
+			return conditionsChangeStatus(course, change);
 	}
 }
 
 /** The change cards of a chat, by their key: a class tool's result (its tool call id) in Short question, or (WP11) a
  *  teaching session's `class_note_save` result and a Feedback marker (its message id) in any class session. Read from the
  *  record, never from the client. A teaching session's tools write only teaching notes. */
-function changesOf(chat: { course?: { mode: string; courseId: string }; messages: readonly LhMessage[] }): Array<{ key: string; change: ClassChange }> {
+function changesOf(chat: { course?: { mode: string; courseId: string }; messages: readonly LhMessage[]; settings?: { heldFeedback?: unknown } }): Array<{ key: string; change: ClassChange }> {
 	if (!chat.course) return [];
 	const ask = chat.course.mode === "ask";
 	const out: Array<{ key: string; change: ClassChange }> = [];
-	for (const m of chat.messages) {
+	// WP11 review 1, finding 8: a Feedback held over an open question has its card (and Undo) before it is in the transcript
+	const inTranscript = new Set(chat.messages.map((m) => m.id));
+	const held = heldFeedbackOf(chat).filter((m) => !inTranscript.has(m.id));
+	for (const m of [...chat.messages, ...held]) {
 		const role = (m as { role?: string }).role;
 		let key: string | null = null;
 		let change: ClassChange | undefined;
@@ -269,6 +282,18 @@ export function undoClassChange(chatId: string, toolCallId: string): Result<{ st
 		}
 		case "focus": {
 			const out = setSkillFocus(courseId, change.before);
+			return out.ok ? done : out;
+		}
+		case "redraft": {
+			const out = undoDraftRequest(courseId, change.requestId, change.previous);
+			return out.ok ? done : out;
+		}
+		case "depth": {
+			const out = revertDepthChange(courseId, change);
+			return out.ok ? done : out;
+		}
+		case "conditions": {
+			const out = revertConditionsChange(courseId, change);
 			return out.ok ? done : out;
 		}
 		case "assessment":
@@ -428,10 +453,28 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 			if (!out.ok) return { ok: false, error: out.error };
 			return { ok: true, change: { kind: "focus", courseId, before: out.value.before, after: out.value.after, names: Object.fromEntries(names(out.value.course)) } };
 		},
+		// class redesign phase 1 (S5): how deep a skill is needed, and how an assessment is sat
+		setDepths: ({ skillIds, depth, assessmentId, reason }) => {
+			const edits: Record<string, Depth | null> = {};
+			for (const id of skillIds) edits[id] = depth;
+			const out = setSkillDepths(courseId, edits, { ...(assessmentId ? { assessmentId } : {}), ...(reason ? { reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, course: now, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "depth", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}), names: Object.fromEntries(names(now)) } };
+		},
+		setConditions: ({ assessmentId, edit }) => {
+			const out = setConditions(courseId, assessmentId, edit, { source: "chat", ...(edit?.reason ? { reason: edit.reason } : {}) });
+			if (!out.ok) return { ok: false, error: out.error };
+			const { change, assessmentTitle } = out.value;
+			return { ok: true, change: { kind: "conditions", courseId, ...change, ...(assessmentTitle ? { assessmentTitle } : {}) } };
+		},
 		redraft: (instruction) => {
-			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page
-			const out = startCourseDraft(courseId, undefined, { request: instruction });
-			return out.ok ? { ok: true } : { ok: false, error: out.error };
+			// the learner's words ride the draft as its feedback; the new map waits for their approval on the page. The card
+			// keeps the request's id and the proposal that waited before, for its Undo (review 1, finding 11)
+			const previous = stores.courseStore.getCourse(courseId)?.draft ?? null;
+			const requestId = `rd_${crypto.randomUUID().slice(0, 12)}`;
+			const out = startCourseDraft(courseId, undefined, { request: instruction, requestId });
+			return out.ok ? { ok: true, change: { kind: "redraft", courseId, requestId, instruction, previous } } : { ok: false, error: out.error };
 		},
 	};
 }

@@ -359,10 +359,11 @@ export interface ChatSettings {
     learnerProfile?: string;
     classNotes?: string;
     classNotesSeen?: KnownClassNotes;
+    heldFeedback?: LhMarkerMessage[];
 }
 ```
 
-**Related types:** [Difficulty](difficulty.md#difficulty), [KnownClassNotes](class-notes.md#knownclassnotes), [LessonLanguage](language.md#lessonlanguage), [Pace](pace.md#pace).
+**Related types:** [Difficulty](difficulty.md#difficulty), [KnownClassNotes](class-notes.md#knownclassnotes), [LessonLanguage](language.md#lessonlanguage), [LhMarkerMessage](native-messages.md#lhmarkermessage), [Pace](pace.md#pace).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -377,6 +378,7 @@ export interface ChatSettings {
 - [learnerProfile](#chatsettings-learnerprofile)
 - [classNotes](#chatsettings-classnotes)
 - [classNotesSeen](#chatsettings-classnotesseen)
+- [heldFeedback](#chatsettings-heldfeedback)
 
 ### ChatSettings model
 
@@ -475,6 +477,16 @@ against. Server-owned.
 
 ```ts
 classNotesSeen?: KnownClassNotes;
+```
+
+### ChatSettings heldFeedback
+
+WP11 review 1, finding 8: Feedback given while a question was open (its answer must stay next to its call): the
+learner's marker, held here and shown as its card, until the next learner input (the answer itself, usually) carries
+it into the transcript, after that input. Server-owned. Absent = none.
+
+```ts
+heldFeedback?: LhMarkerMessage[];
 ```
 
 ## ChatSummary

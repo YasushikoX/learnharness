@@ -78,6 +78,9 @@ export interface CourseDraft {
 	summary: string;
 	/** The owner's change request this draft answered. */
 	feedback?: string;
+	/** WP11 review 1, finding 11: the Short question re-draft that produced it (its change card's Undo restores the
+	 *  proposal that waited before, while this draft is still the one waiting). */
+	requestId?: string;
 	skills: DraftSkill[];
 	/** The proposed vocabulary mapping (WP5, 2026-11-25; core/coverage-items.ts): present only on a draft made while the
 	 *  class glossary had core entries. Its items' `skills` are DRAFT KEYS ("s1"); approval turns them into skill ids. */
