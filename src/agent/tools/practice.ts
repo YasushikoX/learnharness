@@ -25,7 +25,7 @@ import { grepTool } from "./grep.ts";
 import { jobTools, type JobToolContext } from "./jobs.ts";
 import { proberGraphTools, type GraphToolContext } from "./graph.ts";
 import { activeProblemOf } from "../../core/native-messages.ts";
-import { hintOutcomeProblems, practiceHintsOf, type HintSize } from "../../core/hints.ts";
+import { givenConcludeProblems, hintOutcomeProblems, practiceHintsOf, type HintSize } from "../../core/hints.ts";
 import { figureInputProblems } from "../../core/figures/index.ts";
 import { circuitSolveTool, figureGuideTool } from "./figures.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
@@ -349,10 +349,13 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 			// THE HINT RULE (owner, 2026-11-17): a nudge or carry from the Hint button makes a solve a hinted solve; slips alone do not.
 			const hintProblems = hintOutcomeProblems(input.outcome, input.rung, gate.hints ?? []);
 			if (hintProblems.length > 0) return invalidInputResult("conclude", hintProblems);
-			// WP11: "I don't know" beside Hint is an honest surrender: never recorded as a solve
+			// WP11: "I don't know" beside Hint is an honest surrender, and a revealed fact was not recalled: never a solve
 			if (gate.surrendered && (input.outcome === "solved" || input.outcome === "solvedWithHints")) {
 				return invalidInputResult("conclude", ["the learner pressed I don't know on this problem: you taught it, so conclude it as surrendered (or taught), not as a solve; re-ask it later in the session"]);
 			}
+			// WP11 review 1, finding 5: and recorded as such, with its retest and miss class (never dismissed or moved on)
+			const given = givenConcludeProblems(input, { revealed: (gate.hints ?? []).some((h) => h.size === "reveal"), surrendered: gate.surrendered === true });
+			if (given.length > 0) return invalidInputResult("conclude", given);
 			gate.problemActive = false;
 			return concludeResult();
 		},

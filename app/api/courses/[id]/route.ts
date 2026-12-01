@@ -12,6 +12,8 @@
  *            sidebar folder (a name, 1 to 60 characters; null or blank takes it out)
  *            WP11: `material` (reasoning | memorization | mixed; null clears it: mixed) and `difficulty` (the class's
  *            practice problem size; null clears it: the global default)
+ *            WP11 review 1, finding 4: `skillFocus` ({ skillId: "focus" | "skip" | null }; null = back to normal): the
+ *            class page's Un-skip
  *   DELETE → the record and its material; its skills stay in the graph
  */
 import { isClassMaterial, isDifficulty, isLessonLanguage, type ClassMaterial, type Difficulty, type Pace } from "@/src/core";
@@ -36,6 +38,7 @@ import {
 	setCourseSkillWeights,
 	setCourseDifficulty,
 	setCourseMaterial,
+	setSkillFocus,
 	startServerTiming,
 } from "@/src/server";
 
@@ -53,7 +56,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const body = (await req.json().catch(() => null)) as { title?: unknown; note?: unknown; language?: unknown; pace?: unknown; examDate?: unknown; weights?: unknown; folder?: unknown; material?: unknown; difficulty?: unknown } | null;
+	const body = (await req.json().catch(() => null)) as { title?: unknown; note?: unknown; language?: unknown; pace?: unknown; examDate?: unknown; weights?: unknown; folder?: unknown; material?: unknown; difficulty?: unknown; skillFocus?: unknown } | null;
 	const hasNote = body?.note !== undefined;
 	const hasLanguage = body?.language !== undefined;
 	const hasPace = body?.pace !== undefined;
@@ -62,8 +65,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 	const hasFolder = body?.folder !== undefined;
 	const hasMaterial = body?.material !== undefined;
 	const hasDifficulty = body?.difficulty !== undefined;
+	const hasFocus = body?.skillFocus !== undefined;
 	// A body with none of the other fields keeps the original rejection (a rename needs a title).
-	if (body?.title !== undefined || (!hasNote && !hasLanguage && !hasPace && !hasExamDate && !hasWeights && !hasFolder && !hasMaterial && !hasDifficulty)) {
+	if (body?.title !== undefined || (!hasNote && !hasLanguage && !hasPace && !hasExamDate && !hasWeights && !hasFolder && !hasMaterial && !hasDifficulty && !hasFocus)) {
 		// the same check Short question's class_update makes (WP9 review 1, finding 14)
 		const parsed = parseTitleField(body?.title);
 		if (!parsed.ok) {
@@ -109,6 +113,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 		if (!isDifficulty(body?.difficulty)) return Response.json({ error: "difficulty must be short, medium, long or exam, or null" }, { status: 400 });
 		difficulty = body.difficulty;
 	}
+	let focus: Record<string, "focus" | "skip" | null> | undefined;
+	if (hasFocus) {
+		const raw = body?.skillFocus;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.values(raw).some((v) => v !== null && v !== "focus" && v !== "skip"))
+			return Response.json({ error: "skillFocus must map skill ids to focus, skip or null" }, { status: 400 });
+		focus = raw as Record<string, "focus" | "skip" | null>;
+	}
 	let weights: Record<string, number | null> | undefined;
 	if (hasWeights) {
 		const parsed = parseWeightsField(body?.weights);
@@ -124,6 +135,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 	if (hasFolder && (typeof body?.title !== "string" || course)) course = setCourseFolder(id, folder);
 	if (hasMaterial && (typeof body?.title !== "string" || course)) course = setCourseMaterial(id, material);
 	if (hasDifficulty && (typeof body?.title !== "string" || course)) course = setCourseDifficulty(id, difficulty);
+	if (focus && (typeof body?.title !== "string" || course)) {
+		const set = setSkillFocus(id, focus);
+		if (!set.ok) return Response.json({ error: set.error }, { status: set.status });
+		course = set.value.course;
+	}
 	if (weights) {
 		const set = setCourseSkillWeights(id, weights);
 		if (!set.ok) return Response.json({ error: set.error }, { status: set.status });

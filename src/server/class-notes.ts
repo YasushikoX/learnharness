@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { CourseRecord } from "../core/contracts.ts";
-import type { LhMessage } from "../core/native-messages.ts";
+import type { LhMarkerMessage, LhMessage } from "../core/native-messages.ts";
 import { newClassNotesUpdateMarker } from "../core/native-messages.ts";
 import { isTombstone, upsertEntry } from "../core/assessments.ts";
 import {
@@ -63,16 +64,29 @@ export function parseNoteMode(raw: unknown): { ok: true; mode: TeachingNoteMode 
 	return raw === "learn" || raw === "practice" || raw === "review" ? { ok: true, mode: raw } : { ok: false, error: "mode must be learn, practice, review, or null for every session" };
 }
 
-export function addTeachingNote(courseId: string, input: { text: unknown; source: TeachingNoteSource; mode?: TeachingNoteMode | null; chatId?: string }): Result<TeachingNoteChange> {
+/** WP11 review 1, finding 1: the id of the note a session's Feedback ("This class") writes, from its chat and the client's
+ *  request id: a retry of the same Feedback finds the note its first attempt wrote instead of adding a second. */
+export function feedbackNoteId(chatId: string, requestId: string): string {
+	return `tn_${createHash("sha256").update(`${chatId}\n${requestId}`).digest("hex").slice(0, 12)}`;
+}
+
+/** Add a note. `id` (a Feedback's feedbackNoteId) makes it idempotent: a live note with that id, from the same chat and
+ *  source, is returned as the addition again; a tombstone with it (a rolled-back attempt) is replaced. */
+export function addTeachingNote(courseId: string, input: { text: unknown; source: TeachingNoteSource; mode?: TeachingNoteMode | null; chatId?: string; id?: string }): Result<TeachingNoteChange> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
 	const text = cleanNoteText(input.text);
 	if (!text) return { ok: false, status: 400, error: "the note needs some text" };
 	const entries = entriesOf(course);
+	const prior = input.id ? entries.find((e) => e.id === input.id) : undefined;
+	if (prior && !isTombstone(prior)) {
+		if (prior.chatId !== input.chatId || prior.source !== input.source) return { ok: false, status: 409, error: "that note id is already taken" };
+		return { ok: true, value: { kind: "teaching-note", courseId, action: "added", before: null, after: prior, id: prior.id, stamp: prior.updatedAt } };
+	}
 	if (entries.filter((e) => !isTombstone(e)).length >= TEACHING_NOTES_MAX) return { ok: false, status: 409, error: `a class holds at most ${TEACHING_NOTES_MAX} teaching notes: remove or merge one first` };
-	const now = stampAfter();
-	const note: TeachingNote = { id: `tn_${crypto.randomUUID().slice(0, 12)}`, text, source: input.source, ...(input.mode ? { mode: input.mode } : {}), ...(input.chatId ? { chatId: input.chatId } : {}), createdAt: now, updatedAt: now };
-	if (!write(courseId, [...entries, note])) return { ok: false, status: 404, error: "Unknown course" };
+	const now = stampAfter(prior?.updatedAt);
+	const note: TeachingNote = { id: input.id ?? `tn_${crypto.randomUUID().slice(0, 12)}`, text, source: input.source, ...(input.mode ? { mode: input.mode } : {}), ...(input.chatId ? { chatId: input.chatId } : {}), createdAt: now, updatedAt: now };
+	if (!write(courseId, prior ? upsertEntry<TeachingNoteEntry>(entries, note) : [...entries, note])) return { ok: false, status: 404, error: "Unknown course" };
 	return { ok: true, value: { kind: "teaching-note", courseId, action: "added", before: null, after: note, id: note.id, stamp: note.updatedAt } };
 }
 
@@ -194,4 +208,31 @@ export function classNotesUpdateFor(chatId: string, messages: readonly LhMessage
 	const update = classNotesUpdate(known, liveTeachingNotes(course.teachingNotes), course.material, link.mode);
 	if (!update) return null;
 	return newClassNotesUpdateMarker(classNotesUpdateText(update, link.mode), update.state) as LhMessage;
+}
+
+// ─── Feedback given while a question is open (WP11 review 1, finding 8) ────
+
+/** The Feedback markers a chat holds until its next learner input carries them into the transcript. */
+export function heldFeedbackOf(chat: { settings?: { heldFeedback?: unknown } } | null | undefined): LhMarkerMessage[] {
+	const held = chat?.settings?.heldFeedback;
+	return Array.isArray(held) ? (held.filter((m) => (m as { role?: unknown; customType?: unknown } | null)?.role === "custom" && (m as { customType?: unknown }).customType === TEACHING_FEEDBACK_MARKER) as LhMarkerMessage[]) : [];
+}
+
+/** Hold one Feedback marker (read-modify-write of the chat's settings, synchronous). False when the chat is gone. */
+export function holdFeedback(chatId: string, marker: LhMarkerMessage): boolean {
+	const chat = stores.chatStore.getChat(chatId);
+	if (!chat) return false;
+	stores.chatStore.saveSettings(chatId, { ...(chat.settings ?? {}), heldFeedback: [...heldFeedbackOf(chat), marker] });
+	return true;
+}
+
+/** Drop the held markers that are now in the transcript (by id); the rest stay held. */
+export function releaseHeldFeedback(chatId: string, ids: readonly string[]): void {
+	if (ids.length === 0) return;
+	const chat = stores.chatStore.getChat(chatId);
+	if (!chat?.settings?.heldFeedback) return;
+	const gone = new Set(ids);
+	const left = heldFeedbackOf(chat).filter((m) => !gone.has(m.id));
+	const { heldFeedback: _held, ...rest } = chat.settings;
+	stores.chatStore.saveSettings(chatId, left.length > 0 ? { ...rest, heldFeedback: left } : rest);
 }

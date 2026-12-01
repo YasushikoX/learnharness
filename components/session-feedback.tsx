@@ -44,11 +44,14 @@ export function FeedbackForm({
 	busy,
 	stopping,
 	error,
+	heldForQuestion = false,
 	onSave,
 	onCancel,
 }: {
 	/** The session's course mode (for "only in practice"). */
 	mode?: string;
+	/** A question is open: say the tutor reads it with the answer. */
+	heldForQuestion?: boolean;
 	/** The send is in flight. */
 	busy?: boolean;
 	/** The tutor's turn is still being stopped: Save waits. */
@@ -110,6 +113,11 @@ export function FeedbackForm({
 				</label>
 			</fieldset>
 			{stopping && <p className="text-meta text-muted-foreground" data-testid="feedback-stopping">Stopping the tutor…</p>}
+			{heldForQuestion && !stopping && (
+				<p className="text-meta text-muted-foreground" data-testid="feedback-held">
+					The question stays open with your answer. The tutor reads this with it.
+				</p>
+			)}
 			{error && <p role="alert" className="text-meta text-error" data-testid="feedback-error">{error}</p>}
 			<div className="flex items-center justify-end gap-2">
 				<button type="button" className={GHOST} onClick={onCancel} data-testid="feedback-cancel">
@@ -123,24 +131,34 @@ export function FeedbackForm({
 	);
 }
 
+/** WP11 review 1, finding 1: one id per Feedback, kept across its retries, so the server never saves it twice. */
+export function newFeedbackRequestId(): string {
+	return `fb_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
 /** The header button and its popover. */
 export function SessionFeedback({
 	mode,
 	busy,
 	blocked,
+	heldForQuestion = false,
 	onStop,
 	onSave,
 }: {
 	mode?: string;
 	/** A turn is running (Feedback stops it first). */
 	busy: boolean;
-	/** Why it cannot open now (an open question), or null. */
+	/** Why it cannot open now, or null. */
 	blocked: string | null;
+	/** A question is open: the Feedback waits for its answer (review 1, finding 8; the popover says so). */
+	heldForQuestion?: boolean;
 	onStop: () => void;
-	/** Send it; resolves false when the server refused (the popover stays open with the draft). */
-	onSave: (d: FeedbackDraft) => Promise<boolean>;
+	/** Send it; resolves false when the server refused (the popover stays open with the draft). `requestId` is the same
+	 *  for every retry of one Feedback. */
+	onSave: (d: FeedbackDraft & { requestId: string }) => Promise<boolean>;
 }) {
 	const [open, setOpen] = useState(false);
+	const requestId = useRef<string | null>(null);
 	// the screenshot kit opens it with ?feedback=1 (after hydration, so the server's render matches)
 	useEffect(() => {
 		if (new URLSearchParams(window.location.search).get("feedback") === "1") setOpen(true);
@@ -183,6 +201,7 @@ export function SessionFeedback({
 					onClick={() => {
 						if (open) return setOpen(false);
 						setError(null);
+						requestId.current = newFeedbackRequestId();
 						// stop the running turn first, exactly as Stop does
 						if (busy) onStop();
 						setOpen(true);
@@ -200,11 +219,13 @@ export function SessionFeedback({
 						busy={sending}
 						stopping={busy}
 						error={error}
+						heldForQuestion={heldForQuestion}
 						onCancel={() => setOpen(false)}
 						onSave={async (d) => {
 							setSending(true);
 							setError(null);
-							const ok = await onSave(d).catch(() => false);
+							requestId.current ??= newFeedbackRequestId();
+							const ok = await onSave({ ...d, requestId: requestId.current }).catch(() => false);
 							setSending(false);
 							if (ok) setOpen(false);
 							else setError("It was not saved. Try again in a moment.");
@@ -219,11 +240,13 @@ export function SessionFeedback({
 
 /** The transcript card of a Feedback (WP11): what the learner said, where it applies, and Undo when it was saved to the
  *  class (only while the class still holds the note it wrote). */
-export function TeachingFeedbackView({ data, status, busy = false, error, onUndo }: {
+export function TeachingFeedbackView({ data, status, busy = false, error, held = false, onUndo }: {
 	data: { text: string; scope: "class" | "session"; mode?: string; courseId?: string };
 	status: "applied" | "changed" | "undone" | null;
 	busy?: boolean;
 	error?: string | null;
+	/** Given while a question is open: it waits for the answer (review 1, finding 8). */
+	held?: boolean;
 	onUndo: () => void;
 }) {
 	const saved = data.scope === "class";
@@ -232,7 +255,8 @@ export function TeachingFeedbackView({ data, status, busy = false, error, onUndo
 		<div data-testid="teaching-feedback" data-scope={data.scope} data-status={status ?? "unknown"} className="my-3 ml-auto max-w-[36rem] rounded-xl border bg-card px-4 py-3">
 			<div className="lh-eyebrow text-muted-foreground">{saved ? "Feedback · Saved to class notes" : "Feedback · This session only"}</div>
 			<div className={cn("text-chrome text-foreground", (status === "undone" || status === "changed") && "opacity-60")}>{data.text}</div>
-			{saved && <div className="text-meta text-muted-foreground">{mode && data.mode ? `Followed ${modeLabel(mode)} of this class` : "Every later session of this class follows it"}</div>}
+			{saved && <div className="text-meta text-muted-foreground">{status === "undone" || status === "changed" ? "No longer in the class notes" : mode && data.mode ? `Followed ${modeLabel(mode)} of this class` : "Every later session of this class follows it"}</div>}
+			{held && <div className="text-meta text-muted-foreground" data-testid="teaching-feedback-held">The tutor reads it with your answer to the open question.</div>}
 			{saved && (status === "undone" || status === "changed") && (
 				<p className="mt-2 rounded-md bg-raised px-2 py-1 text-meta text-foreground" data-testid="teaching-feedback-status">
 					{status === "undone" ? "Removed from the class notes." : "Changed on the class page since, so it can't be undone from here."}
@@ -257,7 +281,7 @@ export function TeachingFeedbackView({ data, status, busy = false, error, onUndo
 	);
 }
 
-export function TeachingFeedbackCard({ chatId, data }: { chatId: string; data: { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string } }) {
+export function TeachingFeedbackCard({ chatId, data, held = false }: { chatId: string; data: { markerId: string; text: string; scope: "class" | "session"; mode?: string; courseId?: string }; held?: boolean }) {
 	const { status, busy, error, undo } = useClassChange(chatId, data.markerId);
-	return <TeachingFeedbackView data={data} status={data.scope === "class" ? status : null} busy={busy} error={error} onUndo={() => void undo()} />;
+	return <TeachingFeedbackView data={data} status={data.scope === "class" ? status : null} busy={busy} error={error} held={held} onUndo={() => void undo()} />;
 }

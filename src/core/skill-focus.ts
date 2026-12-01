@@ -53,6 +53,20 @@ export function focusedFirst(ids: readonly string[], focused: ReadonlySet<string
 	return [...ids.filter((id) => focused.has(id)), ...ids.filter((id) => !focused.has(id))];
 }
 
+/**
+ * WP11 review 1, finding 10: a review session's batch with the focused skills that are due taken first. `picked` is the
+ * usual pick (pickReviewSkills: the weakest, the stalest, a morale skill) from `pool` (every skill due). The batch keeps
+ * the pick's size; focused due skills go first (in the pick's order, then the pool's), the rest of the pick fills it in its
+ * own order. No focused skill due: the pick unchanged. Pure.
+ */
+export function focusedReviewBatch(picked: readonly string[], pool: readonly string[], focused: ReadonlySet<string>): string[] {
+	const due = pool.filter((id) => focused.has(id));
+	if (due.length === 0 || picked.length === 0) return [...picked];
+	const rank = (id: string) => (picked.includes(id) ? picked.indexOf(id) : picked.length + pool.indexOf(id));
+	const first = [...due].sort((a, b) => rank(a) - rank(b)).slice(0, picked.length);
+	return [...first, ...picked.filter((id) => !focused.has(id))].slice(0, picked.length);
+}
+
 /** Apply edits (`null` = back to normal) with a fresh stamp. Pure. */
 export function editSkillFocus(raw: unknown, edits: Record<string, SkillFocusState | null>, now: string): SkillFocus {
 	const next = sanitizeSkillFocus(raw);

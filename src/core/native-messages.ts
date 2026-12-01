@@ -522,7 +522,7 @@ export function newClassNotesUpdateMarker(content: string, state: unknown): LhMa
 /** WP11: the learner's Feedback from a session (core/class-notes.ts teachingFeedbackText): a learner input the tutor
  *  answers in one line. `details` carries the words, the scope and, when it was saved to the class, the change its card
  *  shows with Undo (agent/tools/class-facts.ts ClassChange). */
-export function newTeachingFeedbackMarker(content: string, details: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown }): LhMarkerMessage {
+export function newTeachingFeedbackMarker(content: string, details: { text: string; scope: "class" | "session"; mode?: string; courseId?: string; change?: unknown; requestId?: string }): LhMarkerMessage {
 	return { id: newMessageId(), role: "custom", customType: "teaching-feedback", content, display: true, details, timestamp: Date.now() };
 }
 
@@ -1412,7 +1412,10 @@ const LEARNER_INPUT_MARKERS: ReadonlySet<string> = new Set(["practice-thinking",
  *  client's lost-turn recovery and the server's `continue` guard share, so the two cannot disagree. */
 export function owesTutorReply(record: readonly LhMessage[]): boolean {
 	let end = record.length;
-	while (end > 0 && (isSideQuestionMarker(record[end - 1]) || (record[end - 1]!.role === "custom" && (record[end - 1] as LhMarkerMessage).customType === "compaction"))) end--;
+	// WP11 review 1, finding 3: a class-notes update rides AFTER the learner's input (or an answer's result), so it never
+	// decides whether that input is owed a reply
+	const trailing = (m: LhMessage) => isSideQuestionMarker(m) || (m.role === "custom" && ((m as LhMarkerMessage).customType === "compaction" || (m as LhMarkerMessage).customType === "class-notes-update"));
+	while (end > 0 && trailing(record[end - 1]!)) end--;
 	const messages = end === record.length ? record : record.slice(0, end);
 	const last = messages.at(-1);
 	if (!last) return false;

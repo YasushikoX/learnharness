@@ -9,7 +9,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { LessonLanguage } from "../language.ts";
 import type { Pace } from "../pace.ts";
 import type { Difficulty } from "../difficulty.ts";
-import type { LhMessage } from "../native-messages.ts";
+import type { LhMarkerMessage, LhMessage } from "../native-messages.ts";
 import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
@@ -168,6 +168,10 @@ export interface ChatSettings {
 	/** WP11: what that block holds (ids, stamps, texts, the material kind): the baseline the later changes are read
 	 *  against. Server-owned. */
 	classNotesSeen?: KnownClassNotes;
+	/** WP11 review 1, finding 8: Feedback given while a question was open (its answer must stay next to its call): the
+	 *  learner's marker, held here and shown as its card, until the next learner input (the answer itself, usually) carries
+	 *  it into the transcript, after that input. Server-owned. Absent = none. */
+	heldFeedback?: LhMarkerMessage[];
 }
 
 
