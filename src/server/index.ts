@@ -106,6 +106,7 @@ export {
 	type TranscriptView,
 } from "./lecture-notes.ts";
 export { catchUpLectureNotes } from "./lecture-note-reading.ts";
+export { catchUpClasses } from "./class-catch-up.ts";
 // Courses (fork addition — docs/courses.md).
 export {
 	COURSE_EVIDENCE_CACHE_CEILING,
