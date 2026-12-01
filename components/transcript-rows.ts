@@ -47,6 +47,10 @@ const CHANGE_TOOLS: ReadonlySet<string> = new Set([
 	// WP9 review 1, finding 13: taking back a self-report, renaming or redating a lecture note
 	"self_report_retract",
 	"lecture_note_update",
+	// WP11: teaching notes (Short question, and a session's tutor), focus / skip
+	"class_note_save",
+	"class_note_remove",
+	"skill_focus_set",
 ]);
 
 /** Tools that pose a question: the dock shows them live, the transcript only once answered. */

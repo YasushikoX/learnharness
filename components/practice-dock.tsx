@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ViewReaderRef } from "./session-view-readers";
-import { CameraIcon, ChevronRightIcon, LightbulbIcon, PenLineIcon, XIcon } from "lucide-react";
+import { CameraIcon, ChevronRightIcon, LightbulbIcon, CircleHelpIcon, PenLineIcon, XIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { RichLine } from "@/components/rich-text";
 import { ClarifyWording } from "@/components/clarify-wording";
@@ -46,7 +46,8 @@ import { CONFIDENCE_STOPS, repairMathForDisplay, SketchPayloadError, type Sketch
 
 /** What the confidence buttons add to a submission: how sure the learner is (a CONFIDENCE_STOPS value), or that they pressed
  *  "I don't know" and claim no answer (owner, 2026-10-28). */
-export type ThinkingMark = { confidence?: number; dontKnow?: true };
+/** `surrender` (WP11): "I don't know" beside Hint: the tutor reveals and teaches the missing fact or step at once. */
+export type ThinkingMark = { confidence?: number; dontKnow?: true; surrender?: true };
 
 export interface PracticeDockProps {
 	viewReader?: ViewReaderRef<string>;
@@ -250,6 +251,16 @@ export function PracticeDock({
 		else onSubmit(text, undefined, undefined, mark);
 	};
 
+	/** WP11: "I don't know" beside Hint: whatever they typed rides along; no answer is claimed. */
+	const surrender = () => {
+		if (compactionRunning || preparing) return;
+		const text = thinkingRef.current.trim();
+		thinkingRef.current = "";
+		setThinking("");
+		setAsking(false);
+		void onSubmit(text, undefined, undefined, { surrender: true });
+	};
+
 	/* The sketch submit: the thinking's dictated tail lands first (the
 	 * question dock's finish-dictation discipline), then text + sketch go
 	 * out as one submission. */
@@ -439,7 +450,7 @@ export function PracticeDock({
 							<p role="alert" data-testid="practice-sketch-error" className="px-4 pb-1 text-xs text-destructive">{sketchError}</p>
 						)}
 						<DockActions
-							tools={(hintCtl.offered || (!customInput && sketchAvailable)) && <>
+							tools={(hintCtl.offered || !customInput) && <>
 								{!customInput && sketchAvailable && camera.available && (
 									<Button
 										type="button"
@@ -469,6 +480,23 @@ export function PracticeDock({
 									>
 										<PenLineIcon />
 										<DockToolLabel>Open in sketch</DockToolLabel>
+									</Button>
+								)}
+								{/* WP11: "I don't know" beside Hint: reveal and teach it at once, conclude honestly, ask it again later */}
+								{!customInput && (
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										data-testid="practice-surrender"
+										aria-label="I don't know: show me"
+										title="I don't know or don't remember: show me, and ask it again later"
+										disabled={compactionRunning || preparing}
+										onClick={surrender}
+										className="lh-press"
+									>
+										<CircleHelpIcon />
+										<DockToolLabel>I don't know</DockToolLabel>
 									</Button>
 								)}
 								{hintCtl.offered && (

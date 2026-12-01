@@ -1506,6 +1506,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 					courseId={courseId}
 					courseTitle={data.course.title}
 					pace={data.course.pace}
+					// WP11: how the class is taught
+					teaching={{ notes: data.course.teachingNotes, material: data.course.material, difficulty: data.course.difficulty, sessions: data.sessions.map((s) => ({ id: s.id, mode: s.mode })) }}
 					files={files}
 					dropping={dropping}
 					setup={setup}
