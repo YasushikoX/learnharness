@@ -1,6 +1,6 @@
 name: Build installers (fork)
 
-# Installers of this fork, built on the owner's own machines (fork addition, 2026-11-25).
+# Installers of this fork, built on GitHub's own hosted runners (fork addition, 2026-11-25).
 # Manual only: Actions tab → "Build installers (fork)" → Run workflow.
 #
 #   - `build`: this fork's build number. The packaged app's version becomes
@@ -13,16 +13,13 @@ name: Build installers (fork)
 #     (Windows; the macOS app is ad-hoc signed and has to be replaced by hand, see docs).
 #     Release notes come from docs/fork-releases/<version>.md when that file exists.
 #
-# Both build jobs need a self-hosted runner carrying the label `lh-build`:
-#   - Windows x64: the NSIS installer, built by scripts/dist-win.mjs (the same pipeline as the
+# Both build jobs run on GitHub-hosted runners:
+#   - Windows x64 (windows-latest): the NSIS installer, built by scripts/dist-win.mjs (the same pipeline as the
 #     upstream release job; never cross-built, the server payload carries native binaries).
-#   - macOS arm64: the DMG and ZIP, ad-hoc signed and not notarized (first launch: right-click → Open,
+#   - macOS arm64 (macos-15): the DMG and ZIP, ad-hoc signed and not notarized (first launch: right-click → Open,
 #     or `xattr -dr com.apple.quarantine /Applications/LearnHarness.app`).
 #
-# SELF-HOSTED RUNNERS ON A PUBLIC REPOSITORY run whatever a workflow tells them to, on the owner's
-# machines. This workflow only starts by hand (write access needed), and the repository requires
-# approval before any workflow from an outside contributor's pull request runs (Settings → Actions →
-# General → "Require approval for all external contributors"). Keep both that way.
+# This workflow only starts by hand (write access needed).
 on:
   workflow_dispatch:
     inputs:
@@ -85,7 +82,7 @@ jobs:
     name: Windows x64 installer
     needs: version
     if: inputs.windows
-    runs-on: [self-hosted, Windows, X64, lh-build]
+    runs-on: windows-latest
     timeout-minutes: 90
     defaults:
       run:
@@ -119,7 +116,7 @@ jobs:
     name: macOS arm64 app
     needs: version
     if: inputs.macos
-    runs-on: [self-hosted, macOS, ARM64, lh-build]
+    runs-on: macos-15
     timeout-minutes: 90
     defaults:
       run:
@@ -179,7 +176,7 @@ jobs:
     name: Publish the release
     needs: [version, windows, macos]
     if: inputs.publish
-    # GitHub's own runner: this job only moves files that the two builds already made
+    # This job only moves files that the two builds already made
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
