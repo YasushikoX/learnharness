@@ -80,15 +80,38 @@ export function isFinishRequest(message: unknown): boolean {
 
 const FINISH_TOOLS: ReadonlySet<string> = new Set([FINISH_LESSON_TOOL, FINISH_SESSION_TOOL]);
 
+/** The start of `finish_lesson`'s refusal in a lecture walk when its `skillId` is missing, unknown or already finished
+ *  (lectures first, 2026-12-11). Like the vocabulary refusal it is no finish ATTEMPT (core/final-problem.ts): the
+ *  answered final problem still stands for the corrected call. */
+export const WALK_TOPIC_REFUSAL_HEAD = "Refused (topic):";
+
+/** Lectures first (2026-12-11): what finish_lesson stamps on its result in a lecture walk ("Study this lecture"): the
+ *  topic it finished and the walk's topics. Read from a result's `details`; null when it carries none (every other
+ *  lesson, and every older record). */
+export function walkStampOf(details: unknown): { skillId: string; walkSkills: string[] } | null {
+	if (!details || typeof details !== "object") return null;
+	const { skillId, walkSkills } = details as { skillId?: unknown; walkSkills?: unknown };
+	if (typeof skillId !== "string" || !Array.isArray(walkSkills) || walkSkills.length < 2 || !walkSkills.every((s) => typeof s === "string")) return null;
+	return { skillId, walkSkills: walkSkills as string[] };
+}
+
+/** The clean tool results' details, by call id. */
+function cleanResults(messages: readonly LhMessage[]): Map<string, unknown> {
+	const out = new Map<string, unknown>();
+	for (const m of messages) {
+		if ((m as { role?: string }).role === "toolResult" && !(m as ToolResultMessage).isError) out.set((m as ToolResultMessage).toolCallId, (m as ToolResultMessage).details);
+	}
+	return out;
+}
+
 /** When (and by whom) a course session was finished — the FIRST finish in
  *  the transcript; null while it is open. A finish call counts only
  *  through its clean result ("either it goes through or it doesn't" — the
- *  practice tools' activation rule). */
+ *  practice tools' activation rule). Lectures first: in a lecture walk each topic finishes on its own (walkStampOf); the
+ *  SESSION finishes with the clean finish that completes its last topic. */
 export function sessionFinishOf(messages: readonly LhMessage[]): { at: number; by: "agent" | "learner"; callId?: string } | null {
-	const clean = new Set<string>();
-	for (const m of messages) {
-		if ((m as { role?: string }).role === "toolResult" && !(m as ToolResultMessage).isError) clean.add((m as ToolResultMessage).toolCallId);
-	}
+	const clean = cleanResults(messages);
+	const walkDone = new Set<string>();
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "custom" && (m as LhMarkerMessage).customType === "lesson-finished") {
@@ -97,8 +120,97 @@ export function sessionFinishOf(messages: readonly LhMessage[]): { at: number; b
 		}
 		if (role !== "assistant") continue;
 		const assistant = m as AssistantMessage;
-		const call = assistant.content.find((b) => b.type === "toolCall" && FINISH_TOOLS.has(b.name) && clean.has(b.id));
-		if (call && call.type === "toolCall") return { at: assistant.timestamp, by: "agent", callId: call.id };
+		for (const b of assistant.content) {
+			if (b.type !== "toolCall" || !FINISH_TOOLS.has(b.name) || !clean.has(b.id)) continue;
+			const stamp = b.name === FINISH_LESSON_TOOL ? walkStampOf(clean.get(b.id)) : null;
+			if (!stamp) return { at: assistant.timestamp, by: "agent", callId: b.id };
+			walkDone.add(stamp.skillId);
+			if (stamp.walkSkills.every((s) => walkDone.has(s))) return { at: assistant.timestamp, by: "agent", callId: b.id };
+		}
+	}
+	return null;
+}
+
+/** One finish of a Learn session's skills: every skill of a one-skill lesson at its finish, or one topic of a lecture walk. */
+export interface LessonFinish {
+	skillIds: string[];
+	at: number;
+	by: "agent" | "learner";
+	callId?: string;
+}
+
+/** A link is a lecture walk with more than one topic: its topics finish one by one. */
+export const isTopicWalk = (link: { skillIds: readonly string[]; lectureWalk?: boolean }): boolean => link.lectureWalk === true && link.skillIds.length > 1;
+
+/**
+ * A Learn session's finishes (lectures first, 2026-12-11). A one-skill lesson (and every older record): its session
+ * finish (sessionFinishOf), on all its skills, exactly as before. A lecture walk: each topic's FIRST clean finish_lesson
+ * (its stamped `skillId`, else the call's own argument), in transcript order; an older learner Finish marker (not a
+ * request) finishes every topic still open. Pure.
+ */
+export function lessonFinishesOf(messages: readonly LhMessage[], link: { skillIds: readonly string[]; lectureWalk?: boolean }): LessonFinish[] {
+	if (!isTopicWalk(link)) {
+		const f = sessionFinishOf(messages);
+		return f ? [{ skillIds: [...link.skillIds], ...f }] : [];
+	}
+	const clean = cleanResults(messages);
+	const walk = new Set(link.skillIds);
+	const done = new Set<string>();
+	const out: LessonFinish[] = [];
+	for (const m of messages) {
+		const role = (m as { role?: string }).role;
+		if (role === "custom" && (m as LhMarkerMessage).customType === "lesson-finished") {
+			if (isFinishRequest(m)) continue;
+			const open = link.skillIds.filter((s) => !done.has(s));
+			if (open.length > 0) out.push({ skillIds: open, at: m.timestamp, by: "learner" });
+			return out;
+		}
+		if (role !== "assistant") continue;
+		const assistant = m as AssistantMessage;
+		for (const b of assistant.content) {
+			if (b.type !== "toolCall" || b.name !== FINISH_LESSON_TOOL || !clean.has(b.id)) continue;
+			const arg = (b.arguments as { skillId?: unknown } | undefined)?.skillId;
+			const skillId = walkStampOf(clean.get(b.id))?.skillId ?? (typeof arg === "string" ? arg : undefined);
+			if (!skillId || !walk.has(skillId) || done.has(skillId)) continue;
+			done.add(skillId);
+			out.push({ skillIds: [skillId], at: assistant.timestamp, by: "agent", callId: b.id });
+		}
+	}
+	return out;
+}
+
+/** A lecture walk's progress: the topics finished (in walk order) and the next one to teach (absent: all done). Pure. */
+export function walkProgressOf(messages: readonly LhMessage[], link: { skillIds: readonly string[]; lectureWalk?: boolean }): { done: string[]; next?: string } {
+	const finished = new Set(lessonFinishesOf(messages, link).flatMap((f) => f.skillIds));
+	const next = link.skillIds.find((s) => !finished.has(s));
+	return { done: link.skillIds.filter((s) => finished.has(s)), ...(next ? { next } : {}) };
+}
+
+/** The messages after the newest clean finish_lesson (all of them when there is none): the current topic's span in a
+ *  lecture walk, whose once-per-lesson checks (the vocabulary refusal) count afresh for each topic. Pure. */
+export function sinceLastLessonFinish<T>(messages: readonly T[]): T[] {
+	const clean = new Set<string>();
+	for (const m of messages) {
+		const r = m as { role?: string; toolName?: string; isError?: boolean; toolCallId?: string };
+		if (r.role === "toolResult" && r.toolName === FINISH_LESSON_TOOL && !r.isError && r.toolCallId) clean.add(r.toolCallId);
+	}
+	if (clean.size === 0) return [...messages];
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const r = messages[i] as { role?: string; toolCallId?: string };
+		if (r.role === "toolResult" && r.toolCallId && clean.has(r.toolCallId)) return messages.slice(i + 1);
+	}
+	return [...messages];
+}
+
+/** The `summary` argument of one finish call; null when blank or absent. */
+function summaryOfCall(messages: readonly LhMessage[], callId: string): string | null {
+	for (const m of messages) {
+		if ((m as { role?: string }).role !== "assistant") continue;
+		for (const b of (m as AssistantMessage).content) {
+			if (b.type !== "toolCall" || b.id !== callId) continue;
+			const summary = (b.arguments as { summary?: unknown } | undefined)?.summary;
+			return typeof summary === "string" && summary.trim() !== "" ? summary.trim() : null;
+		}
 	}
 	return null;
 }
@@ -109,15 +221,17 @@ export function sessionFinishOf(messages: readonly LhMessage[]): { at: number; b
 export function finishSummaryOf(messages: readonly LhMessage[]): { summary: string; at: number } | null {
 	const finish = sessionFinishOf(messages);
 	if (!finish?.callId) return null;
-	for (const m of messages) {
-		if ((m as { role?: string }).role !== "assistant") continue;
-		for (const b of (m as AssistantMessage).content) {
-			if (b.type !== "toolCall" || b.id !== finish.callId) continue;
-			const summary = (b.arguments as { summary?: unknown } | undefined)?.summary;
-			return typeof summary === "string" && summary.trim() !== "" ? { summary: summary.trim(), at: finish.at } : null;
-		}
-	}
-	return null;
+	const summary = summaryOfCall(messages, finish.callId);
+	return summary ? { summary, at: finish.at } : null;
+}
+
+/** Each finished skill's lesson note (lectures first: a walk leaves one per topic, from that topic's own finish). A
+ *  one-skill lesson: finishSummaryOf on its skills, as before. Pure. */
+export function lessonNotesOf(messages: readonly LhMessage[], link: { skillIds: readonly string[]; lectureWalk?: boolean }): Array<{ skillIds: string[]; summary: string; at: number }> {
+	return lessonFinishesOf(messages, link).flatMap((f) => {
+		const summary = f.callId ? summaryOfCall(messages, f.callId) : null;
+		return summary ? [{ skillIds: f.skillIds, summary, at: f.at }] : [];
+	});
 }
 
 /** The placement test's grading line (owner, 2026-10-25): a correct answer
@@ -177,6 +291,9 @@ export interface SessionLecture {
 	/** A whole-lecture walk ("Study this lecture"): teach the session skills one after another in this order, each with
 	 *  its own final problem and its own finish_lesson call (finish_lesson's `skillId`). */
 	walk: boolean;
+	/** S1 addition: in a walk, the topics already finished IN THIS SESSION (walk order). Some done = a resume: recap, then
+	 *  the next one not in it. Absent outside a walk. */
+	done?: string[];
 }
 
 /** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
