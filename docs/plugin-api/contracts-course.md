@@ -21,6 +21,8 @@ export interface ChatCourseLink {
     retest?: boolean;
     vocabulary?: string[];
     depths?: Record<string, Depth>;
+    lectureId?: string;
+    lectureWalk?: boolean;
 }
 ```
 
@@ -34,6 +36,8 @@ export interface ChatCourseLink {
 - [retest](#chatcourselink-retest)
 - [vocabulary](#chatcourselink-vocabulary)
 - [depths](#chatcourselink-depths)
+- [lectureId](#chatcourselink-lectureid)
+- [lectureWalk](#chatcourselink-lecturewalk)
 
 ### ChatCourseLink courseId
 
@@ -83,6 +87,24 @@ their evidence reads legacyEventDepth.
 
 ```ts
 depths?: Record<string, Depth>;
+```
+
+### ChatCourseLink lectureId
+
+Lectures first (2026-12-11, core/lecture-progress.ts): the lecture this session is filed under, when it was started
+from a lecture (a whole-lecture walk or one of its topics). Absent: filed by its skills (the first skill's lecture).
+
+```ts
+lectureId?: string;
+```
+
+### ChatCourseLink lectureWalk
+
+"Study this lecture": a Learn session that walks every not-got topic of `lectureId` in lecture order (skillIds = those
+topics). Each topic finishes on its own; the session can stop and resume.
+
+```ts
+lectureWalk?: boolean;
 ```
 
 ## CourseMode
