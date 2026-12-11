@@ -325,7 +325,7 @@ export interface ChatCourseLink {
 	 *  is tagged with it (a finished lesson; a practice problem posed without its own `depth`). Absent on older sessions:
 	 *  their evidence reads legacyEventDepth. */
 	depths?: Record<string, Depth>;
-	/** Lectures first (2026-12-11, core/lecture-progress.ts): the lecture this session is filed under, when it was started
+	/** Lectures first (core/lecture-progress.ts): the lecture this session is filed under, when it was started
 	 *  from a lecture (a whole-lecture walk or one of its topics). Absent: filed by its skills (the first skill's lecture). */
 	lectureId?: string;
 	/** "Study this lecture": a Learn session that walks every not-got topic of `lectureId` in lecture order (skillIds = those

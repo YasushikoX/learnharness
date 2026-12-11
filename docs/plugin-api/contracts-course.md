@@ -91,7 +91,7 @@ depths?: Record<string, Depth>;
 
 ### ChatCourseLink lectureId
 
-Lectures first (2026-12-11, core/lecture-progress.ts): the lecture this session is filed under, when it was started
+Lectures first (core/lecture-progress.ts): the lecture this session is filed under, when it was started
 from a lecture (a whole-lecture walk or one of its topics). Absent: filed by its skills (the first skill's lecture).
 
 ```ts
