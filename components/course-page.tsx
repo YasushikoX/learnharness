@@ -1603,7 +1603,8 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 							onStart={(pace) => {
 								const opts = learnOpts;
 								setLearnOpts(null);
-								if (opts.lectureId) void onStartLecture("learn", opts, pace);
+								// re-check finding 2: a start from a section (with or without a lecture) reports its error there
+								if (opts.lectureId || opts.from) void onStartLecture("learn", opts, pace);
 								else void onStart("learn", opts.skillId, pace);
 							}}
 						/>

@@ -492,3 +492,56 @@ describe("depth ruling: one rule for what a session teaches and what a topic's s
 		assert.equal(topic.depthNeeded, needed);
 	});
 });
+
+describe("re-check fixes (council/reviews/lec-recheck.md)", () => {
+	beforeEach(reset);
+
+	it("1: Today's class rows lead with the recommendation, as its hero and the class page do", () => {
+		// TodayPage is a client component with router hooks (not rendered in tests): check the row order in its source
+		const src = fs.readFileSync(path.join(import.meta.dirname, "../components/today-page.tsx"), "utf8");
+		const focusAt = src.indexOf('data-testid="today-focus"');
+		const reviewAt = src.indexOf('data-testid="today-review"');
+		assert.ok(focusAt > 0 && reviewAt > 0 && focusAt < reviewAt, "the focus row comes before the review row");
+		const entry = { courseId: "c1", focus: { text: "Practice A", action: "practice", skillId: "a" }, reviewDue: 2, lessons: [] } as unknown as Parameters<typeof today.todayHero>[0][number];
+		assert.deepEqual(today.todayHero([entry]), { courseId: "c1", kind: "focus" });
+	});
+
+	it("2: a Learn picked from a section without a lecture still reports its error in that section", () => {
+		const src = fs.readFileSync(path.join(import.meta.dirname, "../components/course-page.tsx"), "utf8");
+		assert.match(src, /if \(opts\.lectureId \|\| opts\.from\) void onStartLecture\("learn", opts, pace\)/);
+	});
+
+	it("3: walkRestarted sees past a failed tutor reply (Retry) and takes the newest of the learner's trailing inputs", () => {
+		const base = 2_000_000_000;
+		const tutor = assistant([{ type: "text", text: "Next, B." }], base);
+		const back = userSays("back", base + session.WALK_RESTART_GAP_MS + 5);
+		const failedReply = { ...(assistant([{ type: "text", text: "" }], base + session.WALK_RESTART_GAP_MS + 10) as object), stopReason: "error" } as unknown as LhMessage;
+		assert.equal(session.walkRestarted([tutor, back, failedReply]), true, "Retry after a failed restart turn is still a restart");
+		const heldFeedback = userSays("slower please", base + 1000);
+		assert.equal(session.walkRestarted([tutor, back, heldFeedback]), true, "held Feedback from before the break does not hide the return");
+		assert.equal(session.walkRestarted([tutor, userSays("ok", base + 60_000), failedReply]), false, "a reply in the flow stays a reply");
+	});
+
+	it("4: an unlearned topic with some evidence is Learned, never Practised or Relearned", () => {
+		assert.equal(LP.topicAction({ status: "shaky", notLearned: true, depthShown: "recognize" }), "learn");
+		assert.equal(LP.topicAction({ status: "shaky", depthShown: "apply", depthNeeded: "apply" }), "practice");
+		assert.equal(LP.topicAction({ status: "shaky", depthShown: "recall", depthNeeded: "apply" }), "relearn");
+		assert.equal(LP.continueText("relearn", "Glycolysis"), "Relearn Glycolysis");
+		const src = fs.readFileSync(path.join(import.meta.dirname, "../components/lecture-timeline.tsx"), "utf8");
+		assert.doesNotMatch(src, /"Learn again"/, "the row button says Relearn, as Continue does");
+	});
+
+	it("5: an older learner Finish marker (not a request) that closes several topics leaves the span after the last agent finish unmapped", () => {
+		const link = { skillIds: ["a", "b", "c"], lectureWalk: true };
+		const m1 = assistant([{ type: "text", text: "Teaching A" }]);
+		const fa = topicFinish("fa", "a", ["a", "b", "c"]);
+		const m2 = assistant([{ type: "text", text: "Teaching B, then C" }]);
+		const marker = { ...session.newLessonFinishedMarker("practice"), id: `k${tick()}`, timestamp: tick() } as unknown as LhMessage;
+		const map = session.walkTopicByMessage([m1, ...fa, m2, marker], link);
+		assert.equal(map.get(m1.id), "a");
+		assert.equal(map.get(m2.id), undefined, "B or C: unknowable");
+		const n1 = assistant([{ type: "text", text: "Teaching A only" }]);
+		const marker1 = { ...session.newLessonFinishedMarker("practice"), id: `k${tick()}`, timestamp: tick() } as unknown as LhMessage;
+		assert.equal(session.walkTopicByMessage([n1, marker1], link).get(n1.id), undefined, "no agent finish and three open topics: nothing");
+	});
+});

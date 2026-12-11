@@ -287,7 +287,7 @@ function TopicRow({ t, lectureId, skipped, actions }: { t: TopicProgress; lectur
 			{!skipped && (
 				<span className="flex shrink-0 items-center gap-1.5">
 					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`lecture-learn-${t.skillId}`} onClick={() => actions.topic("learn", t.skillId, lectureId)}>
-						{t.status === "not_yet" ? "Learn" : "Learn again"}
+						{t.status === "not_yet" || t.notLearned ? "Learn" : "Relearn"}
 					</button>
 					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`lecture-practice-${t.skillId}`} onClick={() => actions.topic("practice", t.skillId, lectureId)}>
 						Practice
@@ -584,7 +584,7 @@ export function HeaviestGaps({
 				<WeightChip tier={g.tier} testid={`gap-tier-${g.skillId}`} />
 				<span className="flex shrink-0 items-center gap-1.5">
 					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-learn-${g.skillId}`} onClick={() => actions.topic("learn", g.skillId, g.lectureId)}>
-						{g.status === "not_yet" ? "Learn" : "Learn again"}
+						{g.status === "not_yet" || g.notLearned ? "Learn" : "Relearn"}
 					</button>
 					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-practice-${g.skillId}`} onClick={() => actions.topic("practice", g.skillId, g.lectureId)}>
 						Practice

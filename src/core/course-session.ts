@@ -205,10 +205,15 @@ export function walkTopicByMessage(messages: readonly LhMessage[], link: { skill
 	if (!isTopicWalk(link)) return out;
 	const finishes = lessonFinishesOf(messages, link);
 	const byCall = new Map(finishes.filter((f) => f.callId).map((f) => [f.callId!, f.skillIds]));
-	const learnerAt = finishes.find((f) => f.by === "learner")?.at;
+	const learnerFinish = finishes.find((f) => f.by === "learner");
+	const learnerAt = learnerFinish?.at;
+	// re-check finding 5: a learner's marker that closes SEVERAL open topics at once leaves the span after the last agent
+	// finish before it unknowable (it may cover any of them): those messages map to nothing
+	const lastAgentBefore = learnerFinish && learnerFinish.skillIds.length > 1 ? finishes.filter((f) => f.by === "agent" && f.at < learnerFinish.at).at(-1)?.at ?? -Infinity : undefined;
 	const done = new Set<string>();
 	for (const m of messages) {
 		if (learnerAt !== undefined && m.timestamp >= learnerAt) break;
+		if (lastAgentBefore !== undefined && m.timestamp > lastAgentBefore) break;
 		const active = link.skillIds.find((id) => !done.has(id));
 		if (!active) break;
 		const id = (m as { id?: string }).id;
@@ -345,12 +350,22 @@ export const WALK_RESTART_GAP_MS = 30 * 60_000;
  * tutor's last message (the learner came back to it later). A reply in the flow of the lesson is not a restart. Pure.
  */
 export function walkRestarted(messages: readonly LhMessage[], gapMs = WALK_RESTART_GAP_MS): boolean {
-	const last = messages.at(-1);
-	if (!last || (last as { role?: string }).role === "assistant") return false;
-	for (let i = messages.length - 2; i >= 0; i--) {
-		if ((messages[i] as { role?: string }).role === "assistant") return last.timestamp - messages[i]!.timestamp > gapMs;
+	// re-check finding 3: a failed or aborted tutor reply (a Retry) is not "the tutor spoke"; the learner's input is the
+	// NEWEST of the trailing non-assistant messages (held Feedback written before the break rides along with an older
+	// timestamp)
+	const failed = (m: LhMessage) => ((m as { stopReason?: string }).stopReason === "error" || (m as { stopReason?: string }).stopReason === "aborted");
+	let newestInput: number | undefined;
+	let i = messages.length - 1;
+	for (; i >= 0; i--) {
+		const m = messages[i]!;
+		if ((m as { role?: string }).role === "assistant") {
+			if (failed(m)) continue;
+			break;
+		}
+		newestInput = newestInput === undefined ? m.timestamp : Math.max(newestInput, m.timestamp);
 	}
-	return false;
+	if (newestInput === undefined || i < 0) return false;
+	return newestInput - messages[i]!.timestamp > gapMs;
 }
 
 /** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /

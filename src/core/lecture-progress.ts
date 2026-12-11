@@ -60,6 +60,9 @@ export interface TopicProgress {
 	skillId: string;
 	name: string;
 	status: TopicStatus;
+	/** A shaky topic that is NOT learned yet (some evidence, e.g. a probe, but no finished lesson): its action is Learn,
+	 *  never Practice or Relearn (re-check finding 4). Absent: learned, or not_yet. */
+	notLearned?: true;
 	/** The class weight (priority-free: the skill's own weight; absent = no entry). */
 	weight?: SkillWeightValue;
 	tier: WeightTier;
@@ -134,6 +137,8 @@ export interface HeavyGap {
 	skillId: string;
 	name: string;
 	status: Exclude<TopicStatus, "got">;
+	/** As TopicProgress.notLearned: shaky but not learned yet (its button is Learn). */
+	notLearned?: true;
 	weight: SkillWeightValue;
 	tier: WeightTier;
 	/** The lecture that teaches it, when placed. */
@@ -263,9 +268,9 @@ export function resumableWalkOf(sessions: readonly LectureSessionRef[] | undefin
 }
 
 /** What studying a topic next means (ContinueAction): not yet → learn; shaky and short of its needed depth → relearn
- *  (the row's "Learn again"); shaky otherwise (due, fading, doubted, a missed problem) → practice. Pure. */
-export function topicAction(t: Pick<TopicProgress, "status" | "depthNeeded" | "depthShown">): "learn" | "relearn" | "practice" {
-	if (t.status === "not_yet") return "learn";
+ *  (the row's "Relearn"); shaky otherwise (due, fading, doubted, a missed problem) → practice. Pure. */
+export function topicAction(t: Pick<TopicProgress, "status" | "depthNeeded" | "depthShown" | "notLearned">): "learn" | "relearn" | "practice" {
+	if (t.status === "not_yet" || t.notLearned) return "learn";
 	const deepEnough = t.depthNeeded === undefined || (t.depthShown !== undefined && certifies(t.depthShown, t.depthNeeded));
 	return deepEnough ? "practice" : "relearn";
 }
@@ -300,6 +305,7 @@ function topicRow(t: TopicInput, classHasWeights: boolean): TopicProgress {
 		skillId: t.id,
 		name: t.name,
 		status: topicStatus(t, t.depthNeeded),
+		...(!t.learned && t.depthShown ? { notLearned: true as const } : {}),
 		...(t.weight !== undefined ? { weight: t.weight } : {}),
 		tier: weightTier(t.weight, classHasWeights),
 		...(t.depthNeeded ? { depthNeeded: t.depthNeeded } : {}),
@@ -442,6 +448,7 @@ export function studyFocus(input: StudyFocusInput): StudyFocusView {
 		skillId: x.t.skillId,
 		name: x.t.name,
 		status: x.t.status as Exclude<TopicStatus, "got">,
+		...(x.t.notLearned ? { notLearned: true as const } : {}),
 		weight: x.w as SkillWeightValue,
 		tier: weightTier(x.t.weight, input.classHasWeights),
 		...(x.lecture ? { lectureId: x.lecture.lectureId, lectureLabel: x.lecture.label } : {}),

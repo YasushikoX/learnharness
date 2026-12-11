@@ -41,7 +41,8 @@ export function examDaysLine(daysLeft: number | undefined, title?: string): stri
 }
 
 /** The page's next task (UI round 1b): the first course's recommendation (lectures first, Astra review findings 2, 8:
- *  its class page's Continue, the same words and action), else its review when one is due, else its first lesson (an
+ *  its class page's Continue, the same words and action; manager ruling on the re-check: the recommendation leads, ahead
+ *  of a due review, on the hero AND in each class's rows, as on the class page), else its review when one is due, else its first lesson (an
  *  older server sends no recommendation). Pure. */
 export function todayHero(courses: readonly TodayCourse[]): { courseId: string; kind: "focus" } | { courseId: string; kind: "review" } | { courseId: string; kind: "learn"; skillId: string } | null {
 	for (const c of courses) {
@@ -184,17 +185,6 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 										{days && <span className="shrink-0 whitespace-nowrap text-meta text-muted-foreground">{days}</span>}
 									</div>
 									<div className="divide-y divide-border border-y border-border">
-										{showReview && (
-											<div className={ROW} data-testid="today-review">
-												<span className="flex min-w-0 items-center gap-2">
-													{DUE_DOT}
-													<span className="whitespace-nowrap">{reviewText(c)}</span>
-												</span>
-												<button type="button" className={BTN} disabled={busy} onClick={() => void startReview(c.courseId)}>
-													Start
-												</button>
-											</div>
-										)}
 										{showFocus && c.focus && (
 											<div className={ROW} data-testid="today-focus">
 												<span className="min-w-0 truncate">
@@ -203,6 +193,17 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 												</span>
 												<button type="button" className={BTN} disabled={busy} onClick={() => c.focus && runFocus(c.courseId, c.focus)}>
 													{c.focus.action === "resume" ? "Resume" : "Continue"}
+												</button>
+											</div>
+										)}
+										{showReview && (
+											<div className={ROW} data-testid="today-review">
+												<span className="flex min-w-0 items-center gap-2">
+													{DUE_DOT}
+													<span className="whitespace-nowrap">{reviewText(c)}</span>
+												</span>
+												<button type="button" className={BTN} disabled={busy} onClick={() => void startReview(c.courseId)}>
+													Start
 												</button>
 											</div>
 										)}
