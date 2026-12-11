@@ -16,6 +16,7 @@ import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
 import type { Assessment, AssessmentEntry, AssessmentProposal, SelfReport, SelfReportEntry } from "../assessments.ts";
 import type { ClassPosition, LectureEntry, StandingView } from "../lectures.ts";
+import type { LecturesProgressView, StudyFocusView } from "../lecture-progress.ts";
 import type { ExtractionStageUsage } from "./chat.ts";
 import type { ClassMaterial, TeachingNoteEntry } from "../class-notes.ts";
 import type { Difficulty } from "../difficulty.ts";
@@ -324,6 +325,12 @@ export interface ChatCourseLink {
 	 *  is tagged with it (a finished lesson; a practice problem posed without its own `depth`). Absent on older sessions:
 	 *  their evidence reads legacyEventDepth. */
 	depths?: Record<string, Depth>;
+	/** Lectures first (2026-12-11, core/lecture-progress.ts): the lecture this session is filed under, when it was started
+	 *  from a lecture (a whole-lecture walk or one of its topics). Absent: filed by its skills (the first skill's lecture). */
+	lectureId?: string;
+	/** "Study this lecture": a Learn session that walks every not-got topic of `lectureId` in lecture order (skillIds = those
+	 *  topics). Each topic finishes on its own; the session can stop and resume. */
+	lectureWalk?: boolean;
 }
 
 // ─── The API payloads ───────────────────────────────────────────────────────
@@ -565,7 +572,7 @@ export interface CourseView {
 	 *  with hints, not yet followed by a clean solve of a problem covering the same skills. At most 20. */
 	missed?: MissedProblemView[];
 	/** Course sessions, newest first. `finished`: a Learn session's finish. */
-	sessions: Array<{ id: string; title: string; mode: CourseMode; updatedAt: string; finished?: boolean }>;
+	sessions: Array<{ id: string; title: string; mode: CourseMode; updatedAt: string; finished?: boolean; lectureId?: string; lectureWalk?: boolean; skillIds?: string[] }>;
 	/** Existing skills a draft reuses, by id (to show their names). */
 	reused: Record<string, { name: string; statement: string }>;
 	/** The class's vocabulary coverage (WP5). Absent when the class has no indexed core term and no mapping. */
@@ -574,6 +581,10 @@ export interface CourseView {
 	upcoming?: UpcomingView;
 	/** WP9: the lecture timeline, the class's position and where the learner stands (core/lectures.ts whereYouStand). */
 	standing?: CourseStandingView;
+	/** Lectures first (2026-12-11): the timeline with per-topic progress and sessions per lecture. Absent: no lectures. */
+	lecturesProgress?: LecturesProgressView;
+	/** Lectures first: what to study next (lecture order, or heaviest gaps first near a test) and the Heaviest gaps list. */
+	studyFocus?: StudyFocusView;
 }
 
 /** WP9: "Where you stand", with the linking step's state. */
