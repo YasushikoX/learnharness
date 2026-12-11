@@ -30,6 +30,20 @@ export function unweighedCourse(record) {
 	return rest;
 }
 
+/** The class record with Lecture 2 (Glycolysis) complete. The seed has Glycolysis learned and shown at Apply; it reads
+ *  shaky only because its memory fades before Quiz 3 and the exams want Derive. Here the class has no dated test (so
+ *  nothing fades before one) and the learner set its depth to Apply (a learner's own choice wins), so the real server
+ *  reads its one topic as got: the completed lecture (Study disabled with the reason, Practice available). */
+export function completedLectureCourse(record) {
+	const at = record.updatedAt ?? new Date().toISOString();
+	const { examDate: _examDate, ...rest } = record;
+	return {
+		...rest,
+		skillDepths: { ...(record.skillDepths ?? {}), sk_glycolysis: { depth: "apply", source: "learner", reason: "Apply is what I need", updatedAt: at } },
+		assessments: (record.assessments ?? []).map(({ date: _date, ...a }) => a),
+	};
+}
+
 const DAY_MS = 86_400_000;
 const WEIGHTS = { sk_atp: 2, sk_redox: 2, sk_glycolysis: 3, sk_citric: 2, sk_gradient: 3, sk_ferment: 1, sk_light: 3, sk_calvin: 1 };
 const TIERS = { 3: "heavy", 2: "medium", 1: "light", 0: "not_examined" };
@@ -141,12 +155,20 @@ export function lecturesFirstView(view, variant, today) {
 		}));
 
 	const firstOpen = lectures.find((l) => l.counts.got < l.counts.total);
+	// Continue as the server words it (core/lecture-progress.ts studyFocus): a shaky topic short of its depth is relearned;
+	// a lecture with no walk in progress is studied
+	const top = gaps[0];
+	const topAction = top && TOPICS[top.skillId].status === "shaky" ? (TOPICS[top.skillId].shown === TOPICS[top.skillId].needed ? "practice" : "relearn") : "learn";
+	const verb = { learn: "Learn", relearn: "Relearn", practice: "Practice" };
+	const openWalk = firstOpen?.sessions.find((x) => x.walk && !x.finished);
 	const studyFocus = {
 		mode: variant === "exam" ? "exam" : "lectures",
 		...(variant === "exam" ? { assessmentId: midterm.id, assessmentTitle: midterm.title, daysLeft: examDays } : {}),
-		continue: variant === "exam" && gaps[0]
-			? { kind: "skill", skillId: gaps[0].skillId, name: gaps[0].name, lectureId: gaps[0].lectureId }
-			: firstOpen ? { kind: "lecture", lectureId: firstOpen.lectureId, label: firstOpen.label, skillId: firstOpen.topics.find((t) => t.status !== "got")?.skillId } : null,
+		continue: variant === "exam" && top
+			? { kind: "skill", skillId: top.skillId, name: top.name, lectureId: top.lectureId, action: topAction, tier: top.tier, text: `${verb[topAction]} ${top.name}` }
+			: firstOpen
+				? { kind: "lecture", lectureId: firstOpen.lectureId, label: firstOpen.label, skillId: firstOpen.topics.find((t) => t.status !== "got")?.skillId, action: openWalk ? "resume" : "study", ...(openWalk ? { chatId: openWalk.id } : {}), text: `${openWalk ? "Resume" : "Study"} ${firstOpen.label}: ${firstOpen.title}` }
+				: null,
 		heaviestGaps: gaps,
 		weighed,
 	};

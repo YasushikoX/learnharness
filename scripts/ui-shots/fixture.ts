@@ -39,7 +39,7 @@ const { seedChats, stampClassFacts, uiLectures, uiTeachingNotes } = await import
 const { lectureLinkKeyOf } = await import("../../src/server/lectures.ts");
 const { weighKeyOf } = await import("../../src/server/courses.ts");
 const { biology, calculus, coverageItems, seedCurriculum, skillLines } = await import("./curriculum.ts");
-const { lecturesOrderCourse } = await import("./lectures-first-fixture.mjs");
+const { completedLectureCourse, lecturesOrderCourse } = await import("./lectures-first-fixture.mjs");
 
 const DAY_MS = 86_400_000;
 const iso = (time: number) => new Date(time).toISOString();
@@ -211,5 +211,16 @@ for (const course of courseStore.listCourses()) {
 	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), original);
 	if (!key) throw new Error("Cannot key the lecture-order class");
 	writeFileAtomicSync(join(profile, "lectures-order-course.json"), JSON.stringify({ ...variant, weightsKey: key }, null, "\t"));
+}
+// Astra review, product: the class with Lecture 2 COMPLETE (no dated test, Glycolysis's depth the learner's), keyed the
+// same way.
+{
+	const original = readFileSync(join(PATHS.courses, `${ids.biology}.json`), "utf8");
+	const variant = completedLectureCourse(JSON.parse(original));
+	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), JSON.stringify(variant, null, "\t"));
+	const key = weighKeyOf(ids.biology);
+	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), original);
+	if (!key) throw new Error("Cannot key the completed-lecture class");
+	writeFileAtomicSync(join(profile, "completed-lecture-course.json"), JSON.stringify({ ...variant, weightsKey: key }, null, "\t"));
 }
 

@@ -42,6 +42,19 @@ export async function captureLecturesFirst(kit) {
 			scroller.scrollTop += element.getBoundingClientRect().top - top - cover - 12;
 		});
 	};
+	/** Manager note 2 / Astra product: the Lectures timeline is in the first desktop viewport. Throws when the first lecture
+	 *  row is below the fold (so the kit fails rather than shoot a page that misses it). */
+	const timelineInFirstViewport = async label => {
+		const box = await page.evaluate(() => {
+			const row = document.querySelector('[data-testid^="lecture-toggle-"]');
+			if (!row) return null;
+			const r = row.getBoundingClientRect();
+			return { top: r.top, bottom: r.bottom, height: window.innerHeight };
+		});
+		if (!box) throw new Error(`${label}: no lecture row on the page`);
+		if (box.bottom > box.height) throw new Error(`${label}: the first lecture row ends at ${Math.round(box.bottom)}px, below the ${box.height}px viewport`);
+		return box;
+	};
 	const toggle = async lectureId => {
 		await scroll(testId(`lecture-toggle-${lectureId}`), "center");
 		await click(testId(`lecture-toggle-${lectureId}`));
@@ -60,7 +73,8 @@ export async function captureLecturesFirst(kit) {
 			// ── exam mode: Quiz 3 within 14 days → heaviest gaps first ─────────────────────────────────────────
 			await open();
 			await toTop();
-			await capture(90, "class-lectures-exam", "Lectures first, exam mode (real server output): the mode line names the next dated test (Quiz 3), the one Continue action names its heaviest gap; Learn today follows the same order.");
+			const exam1440 = await timelineInFirstViewport("1440 × 900, exam mode");
+			await capture(90, "class-lectures-exam", `Lectures first, exam mode at 1440 × 900 (real server output), first viewport: the compact Next up (mode line naming Quiz 3, the one Continue saying what it does, Review), three Heaviest gaps + Show all, and the Lectures timeline (first row ends at ${Math.round(exam1440.bottom)} px of 900).`);
 			await scrollClear(testId("heaviest-gaps"));
 			await capture(91, "class-heaviest-gaps", "Heaviest gaps (exam mode): the test's scope first, then weight; topic, tier chip, lecture and the test it is on, status mark, Learn / Practice per row.", testId("heaviest-gaps"));
 			await scrollClear(testId("course-lectures"));
@@ -78,7 +92,28 @@ export async function captureLecturesFirst(kit) {
 		await withCourse(ids.biology, () => lecturesOrder, async () => {
 			await open();
 			await toTop();
-			await capture(96, "class-lectures-order", "Lectures first, lecture order (every dated test 30+ days out): 'Following the lectures' and Continue the earliest lecture with a topic not got.");
+			const order1440 = await timelineInFirstViewport("1440 × 900, lecture order");
+			await capture(96, "class-lectures-order", `Lectures first, lecture order at 1440 × 900, first viewport (every dated test 30+ days out): 'Following the lectures', Continue names the earliest lecture with a topic not got (Study / Resume), the timeline in view (first row ends at ${Math.round(order1440.bottom)} px of 900).`);
+			if (theme === "dark") {
+				await page.setViewport(narrow);
+				await open();
+				await toTop();
+				const order1024 = await timelineInFirstViewport("1024 × 768, lecture order");
+				await capture(89, "class-first-viewport-1024", `The class page's first viewport at 1024 × 768, lecture order: the timeline in view (first row ends at ${Math.round(order1024.bottom)} px of 768).`);
+				await page.setViewport(desktop);
+				await settle();
+			}
+		});
+
+		// ── a completed lecture (real server output on the seed, Glycolysis's needed depth set by the learner) ──────────
+		const completed = JSON.parse(await readFile(join(profile, "completed-lecture-course.json"), "utf8"));
+		await withCourse(ids.biology, () => completed, async () => {
+			await open();
+			await toggle("lc_ui_2");
+			const counts = await page.$eval(testId("lecture-counts-lc_ui_2"), (el) => el.textContent ?? "");
+			if (!/^1\/1 got/.test(counts.trim())) throw new Error(`Lecture 2 should be complete, reads "${counts}"`);
+			await scrollClear(testId("lecture-lc_ui_2"));
+			await capture(93, "class-lecture-completed", "A completed lecture (Lecture 2, every topic got): '1/1 got', Study this lecture disabled with the reason in words, Practice this lecture available, and its finished sessions.", testId("lecture-lc_ui_2"));
 		});
 
 		// ── a class nobody has weighed ─────────────────────────────────────────────────────────────────────
@@ -95,7 +130,8 @@ export async function captureLecturesFirst(kit) {
 			await withCourse(ids.biology, record => record, async () => {
 				await open();
 				await toTop();
-				await capture(98, "class-lectures-exam-1024", "Lectures first, exam mode at 1024 × 768.");
+				const exam1024 = await timelineInFirstViewport("1024 × 768, exam mode");
+				await capture(98, "class-lectures-exam-1024", `Lectures first, exam mode at 1024 × 768, first viewport: the timeline in view (first row ends at ${Math.round(exam1024.bottom)} px of 768).`);
 				await scrollClear(testId("course-lectures"));
 				await capture(99, "class-lecture-timeline-1024", "The Lectures timeline at 1024 × 768, the current lecture open.");
 			});
