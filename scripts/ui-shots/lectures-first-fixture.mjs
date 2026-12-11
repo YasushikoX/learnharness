@@ -1,15 +1,34 @@
 /**
- * Lectures first (2026-12-11): fixture data for the class page's lecture timeline, written against the contract in
- * src/core/lecture-progress.ts while the server's builders (stream S1) are not in. The shot kit patches the real course
- * view (GET /api/courses/:id) with it: the class's real skills and sessions, seven lectures, weights, a midterm.
+ * Lectures first (2026-12-11): fixture data for the class page's lecture timeline.
  *
- * Three variants of the same class:
- *   exam        the midterm is 9 days away → exam mode: heaviest gaps first, for what the midterm covers.
- *   lectures    the midterm is 30 days away → lecture order.
- *   unweighed   no exam weights yet (Read exams has not run): no tiers, one quiet hint.
+ * The SHOTS (lectures-first.mjs) show the server's real output on the seeded class; the two record changes below make
+ * its other states for one visit (the kit's withCourse rewrites the class file and puts it back):
+ *   lecturesOrderCourse   every dated test 30+ days out → lecture order.
+ *   unweighedCourse       no exam weights (Read exams has not run): no tiers, one quiet hint.
  *
- * Pure: `lecturesFirstView(view, variant, today)` returns the patched view; no I/O. Tests drive it too.
+ * `lecturesFirstView(view, variant, today)` is a hand-made course view the component tests render (tests/
+ * lecture-timeline.test.tsx): seven lectures, weights, a midterm (exam / lectures / unweighed). Pure; no I/O.
  */
+
+const DAY_MS_RECORD = 86_400_000;
+const later = (date, days) => (date ? new Date(Date.parse(`${date.slice(0, 10)}T00:00:00Z`) + days * DAY_MS_RECORD).toISOString().slice(0, 10) : date);
+
+/** The class record with every dated test (its assessments and the old exam date) 30+ days later: past EXAM_MODE_DAYS,
+ *  so the class follows the lectures. */
+export function lecturesOrderCourse(record) {
+	return {
+		...record,
+		...(record.examDate ? { examDate: later(record.examDate, 30) } : {}),
+		assessments: (record.assessments ?? []).map((a) => (a.date ? { ...a, date: later(a.date, 30) } : a)),
+	};
+}
+
+/** The class record as before Read exams: no weights at all. */
+export function unweighedCourse(record) {
+	// weightsKey stays: Read exams counts as current, so opening the page starts no model call
+	const { skillWeights: _w, weightsAt: _at, weightsSummary: _summary, ...rest } = record;
+	return rest;
+}
 
 const DAY_MS = 86_400_000;
 const WEIGHTS = { sk_atp: 2, sk_redox: 2, sk_glycolysis: 3, sk_citric: 2, sk_gradient: 3, sk_ferment: 1, sk_light: 3, sk_calvin: 1 };

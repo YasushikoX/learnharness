@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -39,6 +39,7 @@ const { seedChats, stampClassFacts, uiLectures, uiTeachingNotes } = await import
 const { lectureLinkKeyOf } = await import("../../src/server/lectures.ts");
 const { weighKeyOf } = await import("../../src/server/courses.ts");
 const { biology, calculus, coverageItems, seedCurriculum, skillLines } = await import("./curriculum.ts");
+const { lecturesOrderCourse } = await import("./lectures-first-fixture.mjs");
 
 const DAY_MS = 86_400_000;
 const iso = (time: number) => new Date(time).toISOString();
@@ -198,3 +199,17 @@ for (const course of courseStore.listCourses()) {
 	const fresh = courseStore.getCourse(course.id)!;
 	writeFileAtomicSync(join(PATHS.courses, `${course.id}.json`), JSON.stringify({ ...fresh, weightsKey: key }, null, "\t"));
 }
+
+// Lectures first (2026-12-11): the class in LECTURE ORDER (every dated test 30+ days out), for the shot kit to swap in for
+// one visit (lectures-first.mjs). Moving a test's date changes what "Read exams" read, so the record carries its own
+// matching key (no model call when the page opens). Written beside the data dir, not in it.
+{
+	const original = readFileSync(join(PATHS.courses, `${ids.biology}.json`), "utf8");
+	const variant = lecturesOrderCourse(JSON.parse(original));
+	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), JSON.stringify(variant, null, "\t"));
+	const key = weighKeyOf(ids.biology);
+	writeFileAtomicSync(join(PATHS.courses, `${ids.biology}.json`), original);
+	if (!key) throw new Error("Cannot key the lecture-order class");
+	writeFileAtomicSync(join(profile, "lectures-order-course.json"), JSON.stringify({ ...variant, weightsKey: key }, null, "\t"));
+}
+

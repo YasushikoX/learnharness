@@ -154,7 +154,7 @@ async function captureTheme({ browser, profile, origin, port, theme, stage }) {
 		await waitForServer(server, origin);
 		context = await browser.createBrowserContext();
 		return await captureScreens({
-			page: await context.newPage(), origin, theme, stage, signal: signal.signal,
+			page: await context.newPage(), origin, theme, stage, signal: signal.signal, profile,
 			withLessonComposer: visit => atLessonComposer(profile, visit),
 			withCourse: (courseId, patch, visit) => withCourse(profile, courseId, patch, visit),
 			withEmptyLibrary: visit => withEmptyLibrary(profile, visit),
