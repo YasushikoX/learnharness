@@ -11,6 +11,7 @@
  *   - titles and the generated first learner message.
  */
 
+import type { TopicStatus, WeightTier } from "./lecture-progress.ts";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseMode } from "./contracts/course.ts";
 import type { ExamConditions, ResolvedDepth } from "./depth.ts";
@@ -153,6 +154,29 @@ export interface SessionSkill {
 	sources?: SkillSources;
 	/** A context check's skill the learner has from ANOTHER class (CR1 review fix 9: the cross-class wording only then). */
 	fromOtherClass?: boolean;
+	/** Lectures first (2026-12-11, core/lecture-progress.ts): the skill's OWN class weight tier, for every mode (not only
+	 *  placement). Heavy topics get more reps; light ones are still fully taught. Absent / "unweighed": say nothing. */
+	tier?: WeightTier;
+	/** Lectures first: where the learner stands on it, as the timeline shows it. */
+	status?: TopicStatus;
+}
+
+/** Lectures first (2026-12-11): the lecture a session is filed under, as its course section renders it. */
+export interface SessionLecture {
+	id: string;
+	/** "Lecture 5" / "L5" / the date. */
+	label: string;
+	title: string;
+	date?: string;
+	/** Free-text topics from the syllabus/learner. */
+	topicsText?: string;
+	/** The lecture's files (id + name): read them before teaching its first topic. */
+	files: Array<{ id: string; name: string }>;
+	/** Every topic of the lecture in lecture order, with status (the walk's map; got ones are only recapped). */
+	topics: Array<{ skillId: string; name: string; status: TopicStatus; tier?: WeightTier }>;
+	/** A whole-lecture walk ("Study this lecture"): teach the session skills one after another in this order, each with
+	 *  its own final problem and its own finish_lesson call (finish_lesson's `skillId`). */
+	walk: boolean;
 }
 
 /** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
@@ -164,6 +188,10 @@ export interface CourseSectionGrounding {
 	conditions?: ExamConditions;
 	/** The target assessment's name ("Midterm 2"), when the session is for one. */
 	target?: string;
+	/** Lectures first: the lecture the session is filed under (absent: none). */
+	lecture?: SessionLecture;
+	/** Lectures first: the class is in exam mode (core/lecture-progress.ts EXAM_MODE_DAYS): days left to that test. */
+	examModeDaysLeft?: number;
 }
 
 export const COURSE_MODE_LABEL: Record<CourseMode, string> = {
