@@ -39,7 +39,7 @@ const HERO_TITLE = "text-lg leading-[22px] font-semibold";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** What the learner starts from this page: a topic (`skillId`), a set (`skillIds`: Practice this lecture), or the whole
+/** What the learner starts from this page: a topic (`skillId`), a set (`skillIds`), or the whole
  *  lecture as a walk (`lectureWalk`), filed under `lectureId` (request body fields of POST /api/courses/:id/sessions). */
 export interface StartOptions {
 	skillId?: string;
@@ -280,8 +280,25 @@ export interface TimelineActions {
 	topic: (mode: "learn" | "practice", skillId: string, lectureId?: string) => void;
 	/** Study this lecture: a Learn session that walks every not-got topic in lecture order. */
 	studyLecture: (lectureId: string) => void;
-	/** Practice this lecture: one practice session on its learned topics. */
-	practiceLecture: (lectureId: string, skillIds: string[]) => void;
+	/** Practice this lecture: one practice session on its learned topics (the server picks and weights them from the
+	 *  lecture: only `lectureId` is sent). */
+	practiceLecture: (lectureId: string) => void;
+}
+
+/** The timeline's and the Continue action's starts, as the request options the page posts (lectureSessionBody): ONE
+ *  place that maps each button to the server's fields. `continue` takes studyFocus.continue. Pure. */
+export function lectureStarts(start: (mode: CourseMode, opts: StartOptions) => void, busy: boolean): TimelineActions & { continue: (c: StudyFocusView["continue"]) => void } {
+	return {
+		busy,
+		topic: (mode, skillId, lectureId) => start(mode, { skillId, ...(lectureId ? { lectureId } : {}) }),
+		studyLecture: (lectureId) => start("learn", { lectureId, lectureWalk: true }),
+		practiceLecture: (lectureId) => start("practice", { lectureId }),
+		continue: (c) => {
+			if (!c) return;
+			if (c.kind === "lecture") start("learn", { lectureId: c.lectureId, lectureWalk: true });
+			else start("learn", { skillId: c.skillId, ...(c.lectureId ? { lectureId: c.lectureId } : {}) });
+		},
+	};
 }
 
 const SUB_HEAD = "pb-1 pt-3 text-meta font-medium text-muted-foreground";
@@ -303,7 +320,7 @@ function LectureBody({ l, courseId, skipped, actions }: { l: LectureProgress; co
 				<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !walk.enabled} data-testid={`lecture-study-${l.lectureId}`} onClick={() => actions.studyLecture(l.lectureId)}>
 					Study this lecture
 				</button>
-				<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !practice.enabled} data-testid={`lecture-practice-all-${l.lectureId}`} onClick={() => actions.practiceLecture(l.lectureId, practice.skillIds)}>
+				<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !practice.enabled} data-testid={`lecture-practice-all-${l.lectureId}`} onClick={() => actions.practiceLecture(l.lectureId)}>
 					Practice this lecture
 				</button>
 				{l.counts.total > 0 && <span className="ml-auto text-meta text-muted-foreground">{countsBreakdown(l.counts)}</span>}

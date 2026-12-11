@@ -46,7 +46,7 @@ import { dragHasFiles, useMaterials, type MaterialsApi } from "@/components/use-
 import { Hint } from "@/components/ui/hint";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
 import { ExamPlanSection, useExamActions, WeightEditContext, WeightEditor, WeightNote } from "@/components/exam-plan";
-import { FocusBlock, HeaviestGaps, LectureTimeline, lectureSessionBody, RecentStrip, type StartOptions, type TimelineActions } from "@/components/lecture-timeline";
+import { FocusBlock, HeaviestGaps, LectureTimeline, lectureSessionBody, lectureStarts, RecentStrip, type StartOptions } from "@/components/lecture-timeline";
 import { SkillMap } from "@/components/skill-map";
 import { DepthEditor, DepthPill, DepthUndoNote, SkillDepthContext, useSkillDepthEdits } from "@/components/skill-depth";
 import { SidebarToggle } from "@/components/sidebar";
@@ -823,18 +823,8 @@ export function CourseBody({
 	const lecturesView = data.lecturesProgress;
 	const showTimeline = !!lecturesView && lecturesView.lectures.length > 0;
 	const startIn = (mode: CourseMode, opts: StartOptions) => (onStartLecture ? onStartLecture(mode, opts) : onStart(mode, opts.skillId));
-	const lectureActions: TimelineActions = {
-		busy,
-		topic: (mode, skillId, lectureId) => startIn(mode, { skillId, ...(lectureId ? { lectureId } : {}) }),
-		studyLecture: (lectureId) => startIn("learn", { lectureId, lectureWalk: true }),
-		practiceLecture: (lectureId, skillIds) => startIn("practice", { lectureId, skillIds }),
-	};
-	const continueFocus = () => {
-		const c = focus?.continue;
-		if (!c) return;
-		if (c.kind === "lecture") startIn("learn", { lectureId: c.lectureId, lectureWalk: true });
-		else startIn("learn", { skillId: c.skillId, ...(c.lectureId ? { lectureId: c.lectureId } : {}) });
-	};
+	const lectureActions = lectureStarts(startIn, busy);
+	const continueFocus = () => lectureActions.continue(focus?.continue ?? null);
 	const exam = useExamActions(course.id, () => onChanged?.());
 	const afterNextUp =
 		focus || showTimeline ? (

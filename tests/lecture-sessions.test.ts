@@ -31,6 +31,7 @@ const { lessonGradeHook } = await import("../src/agent/lesson-grade.ts");
 const { installPracticeGrader } = await import("../src/agent/practice-grade.ts");
 const { LEDGER_FILES } = await import("../config.ts");
 const route = await import("../app/api/courses/[id]/sessions/route.ts");
+const { lectureSessionBody, lectureStarts } = await import("../components/lecture-timeline.tsx");
 
 import type { LhMessage } from "../src/core/native-messages.ts";
 import type { ChatCourseLink } from "../src/core/contracts.ts";
@@ -162,6 +163,48 @@ describe("createCourseSession under a lecture", () => {
 	});
 });
 
+describe("the class page's starts reach the server as S1 expects", () => {
+	beforeEach(reset);
+
+	it("every lecture button's request body (lectureSessionBody via lectureStarts) files the session as intended", async () => {
+		const { courseId, a, b, c, l5 } = lectureClass();
+		const sent: Array<Record<string, unknown>> = [];
+		const actions = lectureStarts((mode, opts) => void sent.push(lectureSessionBody(mode, opts, mode === "learn" ? "thorough" : undefined)), false);
+		const post = async (body: Record<string, unknown>) => {
+			const res = await route.POST(new Request("http://x", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id: courseId }) });
+			const out = (await res.json()) as { id?: string; title?: string; error?: string };
+			assert.equal(res.status, 201, out.error);
+			return { ...out, link: linkOf(out.id!) };
+		};
+		actions.continue(courses.courseView(courseId)!.studyFocus!.continue);
+		actions.studyLecture(l5);
+		actions.topic("learn", b, l5);
+		actions.topic("practice", b, l5);
+		assert.deepEqual(sent, [
+			{ mode: "learn", lectureId: l5, lectureWalk: true, pace: "thorough" },
+			{ mode: "learn", lectureId: l5, lectureWalk: true, pace: "thorough" },
+			{ mode: "learn", skillId: b, lectureId: l5, pace: "thorough" },
+			{ mode: "practice", skillId: b, lectureId: l5 },
+		]);
+		const walk = await post(sent[1]!);
+		assert.deepEqual([walk.title, walk.link.lectureId, walk.link.lectureWalk, walk.link.skillIds], ["Lecture 5: Diagonalization", l5, true, [a, b, c]]);
+		const topic = await post(sent[2]!);
+		assert.deepEqual([topic.link.mode, topic.link.lectureId, topic.link.lectureWalk, topic.link.skillIds], ["learn", l5, undefined, [b]]);
+		const practiceTopic = await post(sent[3]!);
+		assert.deepEqual([practiceTopic.link.mode, practiceTopic.link.lectureId, practiceTopic.link.skillIds], ["practice", l5, [b]]);
+		// Practice this lecture sends only the lecture: the server picks its learned topics and weights them
+		append(walk.id!, [...topicFinish("f1", a, [a, b, c]), ...topicFinish("f2", b, [a, b, c])]);
+		actions.practiceLecture(l5);
+		assert.deepEqual(sent[4], { mode: "practice", lectureId: l5 });
+		const practice = await post(sent[4]!);
+		assert.deepEqual([practice.title, practice.link.lectureId, [...practice.link.skillIds].sort()], ["Practice: Lecture 5: Diagonalization", l5, [a, b].sort()]);
+		// the course view files each under the lecture, with the fields the timeline reads
+		const rows = courses.courseView(courseId)!.sessions.filter((r) => r.lectureId === l5);
+		assert.equal(rows.length, 4);
+		assert.deepEqual(rows.find((r) => r.id === walk.id)!.lectureWalk, true);
+	});
+});
+
 describe("a walk finishes topic by topic", () => {
 	beforeEach(reset);
 
@@ -243,7 +286,7 @@ describe("a walk finishes topic by topic", () => {
 		messages = [...messages, assistant([{ type: "toolCall", id: "x5", name: "finish_lesson", arguments: { summary: "s", skillId: "sb" } }]), result("x5", "finish_lesson", last.details)];
 		assert.match((await run("x6", { skillId: "sb" })).content[0]!.text, /Every topic of this lecture walk was already finished/);
 		// skillId's schema text is S2's one wording
-		assert.equal((tool.parameters as { properties: { skillId: { description: string } } }).properties.skillId.description, FINISH_LESSON_SKILL_ID_DESCRIPTION);
+		assert.equal((tool.parameters.properties.skillId as unknown as { description: string }).description, FINISH_LESSON_SKILL_ID_DESCRIPTION);
 		// a one-skill lesson's tool takes no skillId and stamps no walk
 		const plain = finishLessonTool({ chatId: "c2", chatStore: { getChat: () => ({ messages: [] }) as never } });
 		const out = (await plain.execute("p1", { summary: "s" } as never, undefined)) as { details: unknown; isError?: boolean };
