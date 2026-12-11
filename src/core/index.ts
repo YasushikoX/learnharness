@@ -93,6 +93,9 @@ export * from "./exam-plan.ts";
 export * from "./assessments.ts";
 // The lecture timeline and "where you stand" (WP9, 2026-11-25).
 export * from "./lectures.ts";
+// Lectures first (2026-12-11): topic status, weight tiers, the lecture timeline and the study focus (the browser shell
+// imports only this barrel).
+export * from "./lecture-progress.ts";
 // Class teaching notes, material kind, focus and skip (WP11, 2026-11-30).
 export * from "./class-notes.ts";
 export * from "./depth.ts";

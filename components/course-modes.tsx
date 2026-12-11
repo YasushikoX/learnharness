@@ -69,7 +69,10 @@ export function CourseModes({
 	onLearn,
 	onPractice,
 	onAsk,
+	hideLearn = false,
 }: {
+	/** The class page's Continue action (lectures first) replaces the Learn card: it does what Learn did, in lecture order. */
+	hideLearn?: boolean;
 	data: ModesData;
 	busy: boolean;
 	/** Start a lesson on this skill (the page's Learn: its pace dialog first). */
@@ -99,11 +102,12 @@ export function CourseModes({
 				</button>
 			</div>
 		);
-	const shown = [states.learn, states.ask, states.practice].filter((s) => s.available).length;
+	const learnState = hideLearn ? { available: false } : states.learn;
+	const shown = [learnState, states.ask, states.practice].filter((s) => s.available).length;
 	return (
 		<div className="@container">
 			<section data-testid="course-modes" aria-label="Ways to study this class" className={cn("grid gap-3", GRID_COLS[shown])}>
-				{card("learn", <BookOpenIcon strokeWidth={1.75} />, "Learn", states.learn, () => target && onLearn(target))}
+				{card("learn", <BookOpenIcon strokeWidth={1.75} />, "Learn", learnState, () => target && onLearn(target))}
 				{card("ask", <MessageCircleQuestionIcon strokeWidth={1.75} />, SHORT_QUESTION, states.ask, () => onAsk?.())}
 				{card("practice", <DumbbellIcon strokeWidth={1.75} />, "Practice", states.practice, onPractice)}
 			</section>

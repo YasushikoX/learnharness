@@ -59,6 +59,7 @@ import {
 import type { Tombstone } from "../../core/assessments.ts";
 import type { CourseDraft } from "../../core/contracts/course.ts";
 import type { AssessmentReadiness, ClassPosition, ClearedPosition, Lecture, LectureView, StandingView } from "../../core/lectures.ts";
+import { WEIGHT_TIER_LABELS, type LectureProgress, type LecturesProgressView, type StudyFocusView, type TopicProgress, type TopicStatus } from "../../core/lecture-progress.ts";
 import { CLASS_MATERIALS, MATERIAL_LABELS, modeLabel, NOTE_TEXT_MAX, TEACHING_NOTE_MODES, type TeachingNote, type TeachingNoteChange, type TeachingNoteMode } from "../../core/class-notes.ts";
 import { DIFFICULTIES } from "../../core/difficulty.ts";
 import type { SkillFocusState } from "../../core/skill-focus.ts";
@@ -222,6 +223,45 @@ export interface LectureSaveInput {
 
 type Out = { ok: true; change: ClassChange } | { ok: false; error: string };
 
+const STATUS_WORDS: Record<TopicStatus, string> = { got: "got", shaky: "shaky", not_yet: "not yet" };
+
+/** One topic in the overview: its name, then its exam weight when the class has weights. */
+const topicWords = (t: Pick<TopicProgress, "name" | "tier" | "skipped">): string => `${t.name}${t.tier !== "unweighed" ? ` (${WEIGHT_TIER_LABELS[t.tier].toLowerCase()})` : ""}${t.skipped ? " (skipped)" : ""}`;
+
+/** The overview's lectures block (lectures first, 2026-12-11): per lecture, its topics by status and its sessions. */
+function lecturesBlock(p: LecturesProgressView | undefined): string {
+	if (!p || p.lectures.length === 0) return "";
+	const line = (l: LectureProgress): string => {
+		const head = `- [${l.lectureId}] ${l.title.startsWith(l.label) ? l.title : `${l.label}: ${l.title}`}${l.date ? ` (${l.date})` : ""}${l.classAt ? " [the class is here]" : l.classCovered ? " [covered in class]" : ""}`;
+		if (l.topics.length === 0) return `${head}: no topics placed yet${l.topicsText ? ` (syllabus: ${l.topicsText.slice(0, 160)})` : ""}.`;
+		const by = (st: TopicStatus) => l.topics.filter((t) => t.status === st && !t.skipped).map(topicWords);
+		const parts = (["got", "shaky", "not_yet"] as const).map((st) => (by(st).length > 0 ? `${STATUS_WORDS[st]}: ${by(st).join(", ")}` : "")).filter(Boolean);
+		const skipped = l.topics.filter((t) => t.skipped).map((t) => t.name);
+		const list = l.sessions ?? [];
+		const sessions = list.length > 0 ? ` Sessions: ${list.length} (latest "${list[0]!.title}", ${list[0]!.updatedAt.slice(0, 10)}${list[0]!.finished ? ", finished" : ""}).` : " No session on it yet.";
+		return `${head}: ${l.counts.got} of ${l.counts.total} topics got${l.tier !== "unweighed" ? ` · ${WEIGHT_TIER_LABELS[l.tier].toLowerCase()}` : ""}. ${parts.join("; ")}${skipped.length > 0 ? `; skipped: ${skipped.join(", ")}` : ""}.${sessions}`;
+	};
+	const other = p.other.topics.length > 0 ? `\nIn no lecture yet: ${p.other.topics.map((t) => `${topicWords(t)} [${STATUS_WORDS[t.status]}]`).join(", ")}.` : "";
+	return `Lectures (in order):\n${p.lectures.map(line).join("\n")}${other}`;
+}
+
+/** The overview's study focus (lectures first, 2026-12-11): the mode, the one Continue, and the Heaviest gaps. */
+function focusBlock(f: StudyFocusView | undefined): string {
+	if (!f) return "";
+	// Astra review, finding 9: "heaviest" only when the class has weights; without them the test's topics come first
+	const mode = f.mode === "exam" ? `Study focus: ${f.assessmentTitle ?? "the next test"} is in ${f.daysLeft} day${f.daysLeft === 1 ? "" : "s"}, so the class works on ${f.weighed ? "the heaviest gaps on it" : "the topics on it"} first.` : "Study focus: following the lectures in order.";
+	const unmapped = f.unmappedTest ? ` (${f.unmappedTest.title} is in ${f.unmappedTest.daysLeft} days, but what it covers is not mapped to skills yet, so the class still follows the lectures.)` : "";
+	// Astra review, finding 8: the class page's one primary action, in the page's own words, from studyFocus only
+	const c = f.continue;
+	const contWords = c ? (c.text ?? (c.kind === "lecture" ? `Study ${c.label}` : `Learn ${c.name}`)) : "";
+	const cont = c ? `The class page's Continue (its one primary action): ${contWords}${c.kind === "lecture" && c.action === "resume" ? " (reopens the walk already started on it)" : ""}.` : "Continue: nothing left to learn.";
+	const head = f.weighed ? "Heaviest gaps" : "Gaps (no exam weights yet, so in lecture order)";
+	const gaps = f.heaviestGaps.length > 0
+		? `${head}:\n${f.heaviestGaps.map((g) => `- ${g.name}${g.tier !== "unweighed" ? ` (${WEIGHT_TIER_LABELS[g.tier].toLowerCase()})` : ""}: ${STATUS_WORDS[g.status]}${g.lectureLabel ? `, ${g.lectureLabel}` : ""}${g.onNextTest ? ", on the next test" : ""}`).join("\n")}`
+		: `${head}: none (every examined topic is got).`;
+	return [mode + unmapped, cont, gaps, f.weighed ? "" : "The class has no exam weights yet (Read exams on the class page sets them)."].filter(Boolean).join("\n");
+}
+
 /** "Where you stand" as the overview tool reads it. */
 export interface ClassOverview {
 	standing: StandingView | null;
@@ -231,6 +271,10 @@ export interface ClassOverview {
 	/** Something the skill placement reads changed since it last ran (the class page places them again when opened):
 	 *  the overview says so instead of starting it (review 1, finding 5). */
 	linksStale?: boolean;
+	/** Lectures first (2026-12-11, core/lecture-progress.ts): each lecture's topics with where the learner stands, and the
+	 *  sessions filed under it; and what to study next with the Heaviest gaps. Absent: no lectures / no skill map. */
+	lecturesProgress?: LecturesProgressView;
+	studyFocus?: StudyFocusView;
 }
 
 export interface ClassFactsPort {
@@ -835,7 +879,9 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 			name: CLASS_OVERVIEW_TOOL,
 			label: CLASS_OVERVIEW_TOOL,
 			description:
-				"Read where the learner stands (the class page's \"Where you stand\"): where the class is, what the learner has learned of it, whether they are behind, and each upcoming assessment's readiness. Read-only. Use it for \"what should I know by now?\" and \"am I ready for Friday?\".",
+				"Read where the learner stands (the class page's \"Where you stand\"): where the class is, what the learner has learned of it, whether they are behind, each upcoming assessment's readiness, " +
+				"every lecture's topics (got / shaky / not yet, with exam weight) and the sessions on it, and what to study next with the heaviest gaps. Read-only. " +
+				"Use it for \"what should I know by now?\", \"am I ready for Friday?\", \"what have I covered in lecture 4?\" and \"what should I study for the midterm?\".",
 			parameters: listInput,
 			execute: async () => {
 				const o = overview();
@@ -855,8 +901,15 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 								? "On track: every skill placed in the lectures the class has covered is learned."
 								: "On track or behind: unknown (the class position is unknown).",
 						o.upcoming.length > 0 ? `Upcoming:\n${o.upcoming.map((r) => `- ${readinessLine(r, names, titleOf, port.now())}`).join("\n")}` : "Upcoming: no dated quiz or exam.",
-						s.start ? `The most urgent gap: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (start with ${names[s.start.skillId] ?? s.start.skillId}, which it builds on)` : ""}; the class page's Start begins it.` : "",
+						// Astra review, finding 8: with a study focus the page's action is its Continue (below); the gap stays a readiness fact
+						s.start
+							? o.studyFocus
+								? `For readiness, the most urgent not-learned skill: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (it builds on ${names[s.start.skillId] ?? s.start.skillId})` : ""}.`
+								: `The most urgent gap: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (start with ${names[s.start.skillId] ?? s.start.skillId}, which it builds on)` : ""}; the class page's Start begins it.`
+							: "",
 						s.unplaced > 0 ? `${s.unplaced} skill${s.unplaced === 1 ? " is" : "s are"} not placed in any lecture.` : "",
+						lecturesBlock(o.lecturesProgress),
+						focusBlock(o.studyFocus),
 						o.linksStale ? "The skills' placement in the lectures is out of date (lectures, files or skills changed since it ran): the class page places them again when it is opened, so the lecture numbers above may be stale." : "",
 					]
 						.filter(Boolean)

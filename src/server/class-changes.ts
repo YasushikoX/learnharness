@@ -1,5 +1,6 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import type { CourseRecord } from "../core/contracts.ts";
+import type { CourseRecord, CourseView } from "../core/contracts.ts";
+import { sessionsOfGroup, type LecturesProgressView } from "../core/lecture-progress.ts";
 import { courseAssessments, isTombstone, readAssessmentEntries, readSelfReportEntries, sameEntry, sanitizeAssessment, sortAssessments, upsertEntry, isUpcoming, type Assessment, type AssessmentEntry } from "../core/assessments.ts";
 import { assessmentReadiness, classPositionOf, coveredLectures, lectureToday, positionRecord, readLectureEntries, sameLectureEntry, sanitizeClassPosition } from "../core/lectures.ts";
 import { sanitizeWeights, type SkillWeights } from "../core/exam-plan.ts";
@@ -449,7 +450,16 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 				.filter((a): a is Assessment & { date: string } => isUpcoming(a, Date.now(), tz))
 				.slice(0, 3)
 				.map((a) => assessmentReadiness(a, standing.lectures, covered, (id) => learned.has(id), order));
-			return { standing, upcoming, names, ...(lectureLinksStale(c) ? { linksStale: true } : {}) };
+			return {
+				standing,
+				upcoming,
+				names,
+				...(lectureLinksStale(c) ? { linksStale: true } : {}),
+				// lectures first (2026-12-11): per-lecture progress and what to study next, from the same read
+				// (the view sends each lecture's sessions as ids into its flat rows: resolved here, so the overview reads them)
+				...(view?.lecturesProgress ? { lecturesProgress: withSessionRows(view.lecturesProgress, view.sessions) } : {}),
+				...(view?.studyFocus ? { studyFocus: view.studyFocus } : {}),
+			};
 		},
 		// review 1, finding 13
 		retractSelfReport: (skillIds) => {
@@ -510,3 +520,14 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 }
 
 export type { TeachingNoteChange };
+
+/** The timeline with each lecture's sessions as rows again (the course view sends ids into its flat `sessions`: Astra
+ *  review, finding 12). */
+function withSessionRows(view: LecturesProgressView, rows: CourseView["sessions"]): LecturesProgressView {
+	const byId = new Map(rows.map((r) => [r.id, r]));
+	const toRef = (r: CourseView["sessions"][number]) => ({ id: r.id, title: r.title, mode: r.mode, updatedAt: r.updatedAt, ...(r.finished ? { finished: true } : {}), ...(r.lectureWalk ? { walk: true } : {}), skillIds: [...(r.skillIds ?? [])] });
+	return {
+		lectures: view.lectures.map((l) => ({ ...l, sessions: sessionsOfGroup(l, byId, toRef) })),
+		other: { ...view.other, sessions: sessionsOfGroup(view.other, byId, toRef) },
+	};
+}

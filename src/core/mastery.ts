@@ -47,7 +47,7 @@ import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai"
 import type { ChatCourseLink, Skill } from "./contracts/course.ts";
 import type { QuestionAnswerData } from "./question-core.ts";
 import { PRACTICE_CONCLUDE_TOOL, PRACTICE_PROBLEM_TOOL, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
-import { PLACEMENT_KNOWN_CONFIDENCE, sessionFinishOf } from "./course-session.ts";
+import { PLACEMENT_KNOWN_CONFIDENCE, lessonFinishesOf, type LessonFinish } from "./course-session.ts";
 import { FSRS6Algorithm, FSRS6_DEFAULT_WEIGHTS, FSRS6_MODEL_BOUNDS } from "ts-fsrs/models/fsrs-6";
 import { prerequisiteClosure, topoOrder } from "./skills.ts";
 import { deeper, legacyEventDepth, type Depth } from "./depth.ts";
@@ -223,8 +223,42 @@ export function concludeGradesOf(args: { grades?: unknown } | undefined, details
 	return gradesOf(args?.grades);
 }
 
+/** The events of ONE Learn finish (core/course-session.ts lessonFinishesOf): its skills' "finished" events and its recall
+ *  openers' reviews. */
+function lessonFinishEvents(messages: readonly LhMessage[], link: ChatCourseLink, finish: LessonFinish): SkillEvent[] {
+	// The final problem's grade (owner, 2026-11-13) rides the finish_lesson result's details, like a conclude's. A
+	// grading that ran and left the skill no grade counts as hard; a finish from before the final problem has no
+	// list and keeps the default (good).
+	const result = finish.callId ? messages.find((m) => (m as { role?: string }).role === "toolResult" && (m as ToolResultMessage).toolCallId === finish.callId) : undefined;
+	const details = (result as ToolResultMessage | undefined)?.details as { grades?: unknown } | null | undefined;
+	const graderRan = typeof details === "object" && details !== null && Array.isArray(details.grades);
+	const graded = graderRan ? gradesOf(details!.grades) : new Map<string, Grade>();
+	const own = finish.skillIds.map((skillId) => {
+		const grade = graded.get(skillId) ?? (graderRan ? ("hard" as const) : undefined);
+		// class redesign phase 1: the lesson's depth: the one finish_lesson stamped when it ran (a depth the learner
+		// changed mid-session included), else the link's frozen at its start, else (absent) legacy, read as derive
+		// (agent/lesson-grade.ts puts the depth the answered final problem was POSED at there: CR1 review fix 4)
+		const depth = stampedDepthOf(details, skillId) ?? link.depths?.[skillId];
+		// CR1 review fix 5: a finish with no answered final problem (the gate's refusals ran out) still finishes the
+		// lesson, but is no clean evidence of any depth
+		const noFinal = (details as { noFinal?: unknown } | null | undefined)?.noFinal === true;
+		return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}), ...(noFinal ? { noFinal: true as const } : {}) };
+	});
+	// The lesson's recall openers (owner, 2026-11-13): a graded question on an earlier skill is a review of that skill.
+	const openers = (details as { openers?: unknown } | null | undefined)?.openers;
+	const reviews = Array.isArray(openers)
+		? openers.flatMap((o): SkillEvent[] => {
+				const { skill, grade } = (o ?? {}) as { skill?: unknown; grade?: unknown };
+				return typeof skill === "string" && !link.skillIds.includes(skill) && (GRADES as readonly unknown[]).includes(grade)
+					? [{ skillId: skill, at: finish.at, outcome: "solved" as const, grade: grade as Grade, placement: false, depth: "recall" as const }]
+					: [];
+			})
+		: [];
+	return [...own, ...reviews];
+}
+
 /** The skill events of ONE course session:
- *  - Learn: its finish (sessionFinishOf), once, on the session's skill.
+ *  - Learn: its finish (sessionFinishOf), once, on the session's skill; a lecture walk, each topic's own finish.
  *  - placement: every answered placement `probe` that carried `skill`
  *    (plus a legacy placement check's concluded problems).
  *  - practice/review: every cleanly concluded problem that carried
@@ -233,37 +267,9 @@ export function skillEventsOf(messages: readonly LhMessage[], link: ChatCourseLi
 	// An Ask session (2026-11-25) is never evidence, whatever its transcript holds.
 	if (link.mode === "ask") return [];
 	if (link.mode === "learn") {
-		const finish = sessionFinishOf(messages);
-		if (!finish) return [];
-		// The final problem's grade (owner, 2026-11-13) rides the finish_lesson result's details, like a conclude's. A
-		// grading that ran and left the skill no grade counts as hard; a finish from before the final problem has no
-		// list and keeps the default (good).
-		const result = finish.callId ? messages.find((m) => (m as { role?: string }).role === "toolResult" && (m as ToolResultMessage).toolCallId === finish.callId) : undefined;
-		const details = (result as ToolResultMessage | undefined)?.details as { grades?: unknown } | null | undefined;
-		const graderRan = typeof details === "object" && details !== null && Array.isArray(details.grades);
-		const graded = graderRan ? gradesOf(details!.grades) : new Map<string, Grade>();
-		const own = link.skillIds.map((skillId) => {
-			const grade = graded.get(skillId) ?? (graderRan ? ("hard" as const) : undefined);
-			// class redesign phase 1: the lesson's depth: the one finish_lesson stamped when it ran (a depth the learner
-			// changed mid-session included), else the link's frozen at its start, else (absent) legacy, read as derive
-			// (agent/lesson-grade.ts puts the depth the answered final problem was POSED at there: CR1 review fix 4)
-			const depth = stampedDepthOf(details, skillId) ?? link.depths?.[skillId];
-			// CR1 review fix 5: a finish with no answered final problem (the gate's refusals ran out) still finishes the
-			// lesson, but is no clean evidence of any depth
-			const noFinal = (details as { noFinal?: unknown } | null | undefined)?.noFinal === true;
-			return { skillId, at: finish.at, outcome: "finished" as const, placement: false, ...(grade ? { grade } : {}), ...(isDepth(depth) ? { depth } : {}), ...(noFinal ? { noFinal: true as const } : {}) };
-		});
-		// The lesson's recall openers (owner, 2026-11-13): a graded question on an earlier skill is a review of that skill.
-		const openers = (details as { openers?: unknown } | null | undefined)?.openers;
-		const reviews = Array.isArray(openers)
-			? openers.flatMap((o): SkillEvent[] => {
-					const { skill, grade } = (o ?? {}) as { skill?: unknown; grade?: unknown };
-					return typeof skill === "string" && !link.skillIds.includes(skill) && (GRADES as readonly unknown[]).includes(grade)
-						? [{ skillId: skill, at: finish.at, outcome: "solved" as const, grade: grade as Grade, placement: false, depth: "recall" as const }]
-						: [];
-				})
-			: [];
-		return [...own, ...reviews];
+		// lectures first (2026-12-11): a lecture walk finishes topic by topic, each with its own grade, depth and openers
+		// (core/course-session.ts lessonFinishesOf); a one-skill lesson has its one finish, as before
+		return lessonFinishesOf(messages, link).flatMap((finish) => lessonFinishEvents(messages, link, finish));
 	}
 	const clean = new Set<string>();
 	const detailsOf = new Map<string, unknown>();

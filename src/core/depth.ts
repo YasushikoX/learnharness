@@ -94,19 +94,25 @@ export interface ResolvedDepth {
 }
 
 /**
- * The depth a skill needs: the assessment's override → the class depth → the default for the class's material.
- * Pure. `assessment` is the target assessment when the session is for one.
+ * The depth a skill needs (lectures first, depth ruling 2026-12-11: ONE rule for what a session teaches and what a
+ * topic's status measures). The class depth is the class's entry, else the default for the class's material. With an
+ * assessment override (`assessment`: the nearest upcoming test that covers the skill):
+ * - set by the LEARNER: it wins, even when shallower (their explicit choice; feedback changes settings);
+ * - estimated or read from the exams: the DEEPER of it and the class depth (over-teach; a tie goes to the override).
+ * Pure.
  */
 export function resolveDepth(
 	course: { skillDepths?: SkillDepths; material?: ClassMaterial },
 	skillId: string,
 	assessment?: { skillDepths?: SkillDepths },
 ): ResolvedDepth {
-	const a = assessment?.skillDepths?.[skillId];
-	if (a) return { depth: a.depth, source: a.source, from: "assessment", ...(a.reason ? { reason: a.reason } : {}) };
 	const c = course.skillDepths?.[skillId];
-	if (c) return { depth: c.depth, source: c.source, from: "class", ...(c.reason ? { reason: c.reason } : {}) };
-	return { depth: defaultDepth(course.material), source: "estimated", from: "default" };
+	const cls: ResolvedDepth = c ? { depth: c.depth, source: c.source, from: "class", ...(c.reason ? { reason: c.reason } : {}) } : { depth: defaultDepth(course.material), source: "estimated", from: "default" };
+	const a = assessment?.skillDepths?.[skillId];
+	if (!a) return cls;
+	const over: ResolvedDepth = { depth: a.depth, source: a.source, from: "assessment", ...(a.reason ? { reason: a.reason } : {}) };
+	if (a.source === "learner") return over;
+	return certifies(a.depth, cls.depth) ? over : cls;
 }
 
 /** The condition fields resolved one by one. */

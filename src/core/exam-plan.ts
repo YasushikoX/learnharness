@@ -123,14 +123,36 @@ export function orderNextUp(
 	 *  assessment's, before the rest. Absent or empty (a class with no lectures) = as before. Next up holds only skills not
 	 *  learned yet, so these are exactly the gaps: (1) what the next assessment needs, (2) what the class has covered,
 	 *  (3) the old order. */
-	opts: { focus?: ReadonlySet<string>; needsWork?: ReadonlySet<string>; covered?: ReadonlySet<string> } = {},
+	/** Lectures first (2026-12-11, core/lecture-progress.ts studyFocus): `steer` replaces the keys above (focus still keeps a
+	 *  skill out of "not examined").
+	 *    lectures: lecture timeline order (`lectureRank`: the index of the earliest lecture a skill is taught in, or of the
+	 *              gap it starts the way to; unplaced = last), then priority (weight tie-breaks within a lecture), then
+	 *              needs-work, then the class's order.
+	 *    exam:     the test's gaps first (`scope`, each with the own weight of the heaviest gap it serves in `gapWeight`),
+	 *              heaviest first; then the rest of the class in lecture order as above. */
+	opts: {
+		focus?: ReadonlySet<string>;
+		needsWork?: ReadonlySet<string>;
+		covered?: ReadonlySet<string>;
+		steer?: { mode: "lectures"; lectureRank: ReadonlyMap<string, number> } | { mode: "exam"; lectureRank: ReadonlyMap<string, number>; scope: ReadonlySet<string>; gapWeight: ReadonlyMap<string, number> };
+	} = {},
 ): { nextUp: string[]; notExamined: string[] } {
 	const focus = opts.focus ?? new Set<string>();
 	const needsWork = opts.needsWork ?? new Set<string>();
 	const covered = opts.covered ?? new Set<string>();
 	const indexed = ids.map((id, i) => ({ id, i, p: priority.get(id) ?? DEFAULT_WEIGHT, f: focus.has(id) ? 0 : 1, c: covered.has(id) ? 0 : 1, w: needsWork.has(id) ? 0 : 1 }));
-	const examined = indexed.filter((x) => x.p > 0 || x.f === 0).sort((a, b) => a.f - b.f || a.c - b.c || b.p - a.p || a.w - b.w || a.i - b.i);
-	return { nextUp: examined.map((x) => x.id), notExamined: indexed.filter((x) => x.p === 0 && x.f === 1).map((x) => x.id) };
+	const kept = indexed.filter((x) => x.p > 0 || x.f === 0);
+	const notExamined = indexed.filter((x) => x.p === 0 && x.f === 1).map((x) => x.id);
+	const steer = opts.steer;
+	if (!steer) {
+		const examined = kept.sort((a, b) => a.f - b.f || a.c - b.c || b.p - a.p || a.w - b.w || a.i - b.i);
+		return { nextUp: examined.map((x) => x.id), notExamined };
+	}
+	const rank = (id: string) => steer.lectureRank.get(id) ?? Number.MAX_SAFE_INTEGER;
+	const onTest = (id: string) => (steer.mode === "exam" && steer.scope.has(id) ? 0 : 1);
+	const gapW = (id: string) => (steer.mode === "exam" ? (steer.gapWeight.get(id) ?? 0) : 0);
+	const steered = kept.sort((a, b) => onTest(a.id) - onTest(b.id) || gapW(b.id) - gapW(a.id) || rank(a.id) - rank(b.id) || b.p - a.p || a.w - b.w || a.i - b.i);
+	return { nextUp: steered.map((x) => x.id), notExamined };
 }
 
 // ─── exam readiness (owner, 2026-11-14) ─────────────────────────────────────

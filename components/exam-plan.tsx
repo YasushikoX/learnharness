@@ -4,6 +4,8 @@ import { buttonVariants } from "@/components/ui/button";
 import { FIELD_CLASS } from "@/components/ui/input";
 import { createContext, useContext, useState } from "react";
 import { Loader2Icon } from "lucide-react";
+import { weightTier } from "@/src/core";
+import { WeightChip } from "@/components/weight-chip";
 import { dayLabel, forecastLine, readinessBasis, readinessStep, understandingColor, type Readiness, SKILL_WEIGHTS, WEIGHT_LABELS, type CoursePlan, type CourseMode, type CourseSkillView, type SkillWeightValue } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { ErrorNotice } from "@/components/ui/error-notice";
@@ -35,15 +37,9 @@ export function weightChip(skill: Pick<CourseSkillView, "weight" | "weightBy">):
 /** Set (0-3) or clear (null) one skill's exam weight; absent outside a course page. */
 export const WeightEditContext = createContext<((skillId: string, weight: SkillWeightValue | null) => void) | null>(null);
 
-export function WeightChip({ skill }: { skill: Pick<CourseSkillView, "id" | "weight" | "weightBy"> }) {
-	const text = weightChip(skill);
-	if (!text) return null;
-	return (
-		<span data-testid={`weight-chip-${skill.id}`} title={`Exam weight ${skill.weight}: ${WEIGHT_LABELS[skill.weight as SkillWeightValue] ?? ""}`} className="rounded-sm border border-border px-1.5 text-meta font-medium text-muted-foreground">
-			{text}
-		</span>
-	);
-}
+/** The weight chip (lectures first, 2026-12-11): one shared chip that says "Heavy on exam" / "Medium" / "Light" instead
+ *  of the faint "w2" (components/weight-chip.tsx). Re-exported here, where the weight controls live. */
+export { WeightChip } from "@/components/weight-chip";
 
 /** In a skill's detail: "Exam weight", the 0-3 buttons to change it, and a few words on what the weight means (Reset
  *  returns a hand edit to the default). The evidence behind it is the WeightNote. */
@@ -225,6 +221,13 @@ export interface ExamPlanSectionProps {
 	/** WP9: "Where you stand" (the lectures, the class's position, the next assessment's readiness): the top of the Next
 	 *  up card, and its Start goes to the most urgent gap. */
 	standing?: CourseStandingView;
+	/** Lectures first (2026-12-11): the mode line and the Continue action (components/lecture-timeline.tsx FocusBlock). When
+	 *  given it is the top of the Next up card and holds its one primary action: the card then lists no hero lesson and no
+	 *  "More to learn" (the Heaviest gaps and the lecture timeline below say it), and keeps the review, today's lessons,
+	 *  retest and practice rows. */
+	focusCard?: React.ReactNode;
+	/** With `focusCard`: the skill Continue learns (left out of "Next new topics", which says what comes after it). */
+	focusSkillId?: string;
 }
 
 /**
@@ -236,22 +239,27 @@ export interface ExamPlanSectionProps {
  * course is weighed the card holds "Read exams"; afterwards it says so in one line and "Read exams again" is a setting.
  */
 export function ExamPlanSection(props: ExamPlanSectionProps) {
-	const { courseId, plan, names, weightOf, nextUp, learningCount, examDate, readiness, hasWeights, weightsError, weighing, canWeigh, busy, onStart, onRetest, onChanged, afterNextUp, standing } = props;
+	const { courseId, plan, names, weightOf, nextUp, learningCount, examDate, readiness, hasWeights, weightsError, weighing, canWeigh, busy, onStart, onRetest, onChanged, afterNextUp, standing, focusCard, focusSkillId } = props;
 	const stand = showsStanding(standing) ? standing : null;
+	// lectures first: the Continue action is the card's one primary Start, and takes the place of WP9's most urgent gap
+	const focused = focusCard !== undefined;
 	// WP9: the most urgent gap takes the card's one primary Start (a review due then gets a quiet button)
-	const gap = stand?.start ?? null;
+	const gap = focused ? null : (stand?.start ?? null);
 	const { error, starting, patch, weigh } = useExamActions(courseId, onChanged);
 
 	const f = plan.forecast;
-	const more = nextUp.filter((id) => !plan.lessons.includes(id)).slice(0, MORE_NEXT_UP);
+	const more = focused ? [] : nextUp.filter((id) => !plan.lessons.includes(id)).slice(0, MORE_NEXT_UP);
 	const practiceAll = learningCount > 1;
 	const retest = (plan.retestCount ?? 0) > 0 && onRetest !== undefined;
-	const boxHasItems = plan.reviewDue > 0 || plan.lessons.length > 0 || more.length > 0 || practiceAll || retest || stand !== null;
+	const boxHasItems = focused || plan.reviewDue > 0 || plan.lessons.length > 0 || more.length > 0 || practiceAll || retest || stand !== null;
+	// a skill's exam weight as the shared chip (lectures first): the words, not a faint "w2"; nothing before the class is weighed
+	// A default weight (1) in a class nobody has weighed says nothing: "Light" there would be a claim no one made.
+	const chip = (id: string) => <WeightChip tier={!hasWeights && weightOf(id) === 1 ? undefined : weightTier(weightOf(id) as SkillWeightValue, true)} className="ml-2 align-middle" testid={`weight-tier-${id}`} />;
 	const learnRow = (id: string, testid: string) => (
 		<div key={id} className={ROW} data-testid={testid}>
 			<span className="min-w-0 flex-1 line-clamp-2 break-words sm:line-clamp-none sm:block sm:truncate">
 				{names.get(id) ?? id}
-				{weightOf(id) !== 1 && <span className="ml-2 text-meta text-muted-foreground">w{weightOf(id)}</span>}
+				{chip(id)}
 			</span>
 			<button type="button" className={BTN} disabled={busy} onClick={() => onStart("learn", id)}>
 				Learn
@@ -260,15 +268,49 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 	);
 	// The hero: the review when one is due, else the first lesson to take (today's, else the next by exam priority). It
 	// carries the page's one primary Start; everything after it is a quiet row.
-	const heroLesson = gap ? gap.skillId : plan.reviewDue > 0 ? undefined : (plan.lessons[0] ?? more[0]);
+	const heroLesson = focused ? undefined : gap ? gap.skillId : plan.reviewDue > 0 ? undefined : (plan.lessons[0] ?? more[0]);
 	const heroIsToday = !gap && heroLesson !== undefined && plan.lessons[0] === heroLesson;
-	const todayRows = plan.lessons.filter((id) => id !== heroLesson);
+	// lectures first (manager notes 2, 4; Astra finding 2): with Continue the card is compact (mode line, Continue, review);
+	// today's new lessons are "Next new topics" (what comes after Continue), with Retest and Practice, below the timeline
+	const todayRows = plan.lessons.filter((id) => id !== heroLesson && !(focused && id === focusSkillId));
 	const moreRows = more.filter((id) => id !== heroLesson);
 	const fading = plan.reviewFading ?? 0;
 	// WP8: the card is about the NEXT assessment (the old exam date reads "Exam" as before)
 	const next = plan.next;
 	const named = next && !next.legacy ? next : undefined;
 	const basis = next && next.skillIds.length > 0 ? `${next.skillIds.length === 1 ? "1 skill" : `${next.skillIds.length} skills`} on ${named ? named.title : "the exam"}` : undefined;
+	const secondary = (
+		<div className="divide-y divide-border border-t border-border empty:hidden">
+			{todayRows.length > 0 && (
+				<div data-testid={heroIsToday ? "course-today-rest" : "course-today"}>
+					<div className={BOX_HEAD}>{focused ? "Next new topics" : "Learn today"}</div>
+					<div className="divide-y divide-border">{todayRows.map((id) => learnRow(id, `course-today-lesson-${id}`))}</div>
+				</div>
+			)}
+			{moreRows.length > 0 && (
+				<div data-testid={heroLesson !== undefined && !heroIsToday ? "course-next-more-rest" : "course-next-more"}>
+					<div className={BOX_HEAD}>More to learn</div>
+					<div className="divide-y divide-border">{moreRows.map((id) => learnRow(id, `course-next-more-${id}`))}</div>
+				</div>
+			)}
+			{retest && (
+				<div className={ROW} data-testid="course-next-retest">
+					<span>Retest what I know · {plan.retestCount} to check</span>
+					<button type="button" className={BTN} disabled={busy} onClick={() => onRetest?.()}>
+						Retest
+					</button>
+				</div>
+			)}
+			{practiceAll && (
+				<div className={ROW} data-testid="course-next-practice">
+					<span>Practice · {learningCount} learning</span>
+					<button type="button" className={BTN} disabled={busy} onClick={() => onStart("practice")}>
+						Practice
+					</button>
+				</div>
+			)}
+		</div>
+	);
 	return (
 		// UI round 2: Next up first, at full width (the page's one dominant card). UI class page: then the recent sessions,
 		// then the exam card.
@@ -276,9 +318,10 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 			{boxHasItems && (
 				<div data-testid="course-next-up" className={HERO_CARD}>
 					<div className={PAGE_HEAD}>Next up</div>
-					{stand && <WhereYouStand courseId={courseId} standing={stand} onChanged={onChanged} />}
+					{focusCard}
+						{stand && <WhereYouStand courseId={courseId} standing={stand} onChanged={onChanged} compact={focused} />}
 					{plan.reviewDue > 0 && (
-						<div className="flex items-center justify-between gap-4 pb-4" data-testid="course-today-review">
+						<div className={cn("flex items-center justify-between gap-4", focused ? "pb-0" : "pb-4")} data-testid="course-today-review">
 							<span className="min-w-0">
 								<span className={cn(HERO_TITLE, "flex items-center gap-2")}>
 									<span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--lh-due)" }} />
@@ -290,7 +333,7 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 									</span>
 								)}
 							</span>
-							<button type="button" className={gap ? BTN : BTN_HERO} disabled={busy} onClick={() => onStart("review")}>
+							<button type="button" className={gap || focused ? BTN : BTN_HERO} disabled={busy} onClick={() => onStart("review")}>
 								Start
 							</button>
 						</div>
@@ -312,7 +355,7 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 									</span>
 									<span className={cn(HERO_TITLE, "mt-0.5 block line-clamp-2 break-words")}>
 										{names.get(heroLesson) ?? heroLesson}
-										{weightOf(heroLesson) !== 1 && <span className="ml-2 text-meta font-normal text-muted-foreground">w{weightOf(heroLesson)}</span>}
+										{chip(heroLesson)}
 									</span>
 								</span>
 								<button type="button" className={BTN_HERO} disabled={busy} aria-label={`Start learning ${names.get(heroLesson) ?? heroLesson}`} onClick={() => onStart("learn", heroLesson)}>
@@ -321,39 +364,17 @@ export function ExamPlanSection(props: ExamPlanSectionProps) {
 							</div>
 						</div>
 					)}
-					<div className="divide-y divide-border border-t border-border empty:hidden">
-						{todayRows.length > 0 && (
-							<div data-testid={heroIsToday ? "course-today-rest" : "course-today"}>
-								<div className={BOX_HEAD}>Learn today</div>
-								<div className="divide-y divide-border">{todayRows.map((id) => learnRow(id, `course-today-lesson-${id}`))}</div>
-							</div>
-						)}
-						{moreRows.length > 0 && (
-							<div data-testid={heroLesson !== undefined && !heroIsToday ? "course-next-more-rest" : "course-next-more"}>
-								<div className={BOX_HEAD}>More to learn</div>
-								<div className="divide-y divide-border">{moreRows.map((id) => learnRow(id, `course-next-more-${id}`))}</div>
-							</div>
-						)}
-						{retest && (
-							<div className={ROW} data-testid="course-next-retest">
-								<span>Retest what I know · {plan.retestCount} to check</span>
-								<button type="button" className={BTN} disabled={busy} onClick={() => onRetest?.()}>
-									Retest
-								</button>
-							</div>
-						)}
-						{practiceAll && (
-							<div className={ROW} data-testid="course-next-practice">
-								<span>Practice · {learningCount} learning</span>
-								<button type="button" className={BTN} disabled={busy} onClick={() => onStart("practice")}>
-									Practice
-								</button>
-							</div>
-						)}
-					</div>
+{!focused && secondary}
 				</div>
 			)}
 			{afterNextUp}
+			{focused && (todayRows.length > 0 || moreRows.length > 0 || retest || practiceAll) && (
+				// lectures first: the secondary rows under the timeline, not between Continue and it
+				<section data-testid="course-more-to-do" className="min-w-0">
+					<h2 className={cn(PAGE_HEAD, "pb-1")}>More to do</h2>
+					{secondary}
+				</section>
+			)}
 			{/* UI class page: the lecture notes moved to the class side panel; the exam card has the row to itself. */}
 			<div className="min-w-0" data-testid="course-exam-column">
 				<div className={SIDE_CARD}>

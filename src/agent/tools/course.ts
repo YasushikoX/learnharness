@@ -16,11 +16,13 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
-import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL, sessionFinishOf } from "../../core/course-session.ts";
+import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL, sessionFinishOf, walkProgressOf, WALK_TOPIC_REFUSAL_HEAD } from "../../core/course-session.ts";
 import type { Depth } from "../../core/depth.ts";
+import type { LhMessage } from "../../core/native-messages.ts";
 import { explainInputBase, explainInputProblems, quizInputBase, quizInputProblems } from "../../core/question-core.ts";
 import type { PlacementProgress } from "../../core/placement-frontier.ts";
 import { figureInputProblems } from "../../core/figures/index.ts";
+import { FINISH_LESSON_SKILL_ID_DESCRIPTION, walkTopicFinishedText } from "../../core/lecture-prompts.ts";
 import { invalidInputResult, questionResult, serverExecute } from "../tool-execute.ts";
 import { verifyQuestion } from "../question-verify.ts";
 
@@ -44,7 +46,14 @@ const finishLessonInput = Type.Object({
 			},
 		),
 	),
+	// Lectures first (2026-12-11, stream S1 logic; S2 owns this wording): a lecture walk finishes topic by topic.
+	skillId: Type.Optional(Type.String({ description: FINISH_LESSON_SKILL_ID_DESCRIPTION })),
 });
+
+/** The walk's topics, for finish_lesson (lectures first, 2026-12-11). */
+export interface FinishWalk {
+	skills: ReadonlyArray<{ id: string; name: string }>;
+}
 
 export function finishLessonTool(ctx: {
 	chatId: string;
@@ -53,7 +62,20 @@ export function finishLessonTool(ctx: {
 	 *  result (`details.depths`), so the lesson's evidence is tagged with the depth it was taught at even after the
 	 *  learner changed it mid-session (core/mastery.ts stampedDepthOf). Absent: nothing is stamped. */
 	depths?: () => Readonly<Record<string, Depth>>;
+	/** Lectures first (2026-12-11): a lecture walk's topics, in walk order. With more than one, each call finishes ONE
+	 *  topic (`skillId`, required) and is stamped with it and the walk (core/course-session.ts walkStampOf). */
+	walk?: FinishWalk;
+	/** The turn's live transcript (the agent's state; Neon review of S1, finding 1): a walk's finished topics are read from
+	 *  the stored record AND this, so a topic finished earlier in the same turn (not saved until the turn ends) counts. */
+	liveMessages?: () => readonly LhMessage[];
 }): AgentTool<typeof finishLessonInput> {
+	const oneSkill = serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
+		const record = ctx.chatStore.getChat(ctx.chatId);
+		if (record && sessionFinishOf(record.messages)) return "The lesson was already finished — wrap up without a new question.";
+		const text = "Logged: the lesson is finished and its skill now counts as learned. Wrap up in a few sentences — what they can now do, and what to practice — and pose no new question.";
+		const depths = ctx.depths?.();
+		return depths && Object.keys(depths).length > 0 ? { text, details: { depths: { ...depths } } } : text;
+	});
 	return {
 		name: FINISH_LESSON_TOOL,
 		label: FINISH_LESSON_TOOL,
@@ -61,15 +83,45 @@ export function finishLessonTool(ctx: {
 			"Log this course lesson as FINISHED: its skill becomes learned, which unlocks the course skills that build on it. " +
 			"Call it only after the learner has answered the lesson's final problem (`explain` with type \"final\"); before that it is refused. " +
 			"A separate grader then rates the final problem: if it was not solved, this call comes back NOT FINISHED and you teach the gap and pose a new final problem. " +
-			"After a finish that went through, wrap up in a few sentences and pose no new question.",
+			"After a finish that went through, wrap up in a few sentences and pose no new question. " +
+			"In a LECTURE WALK (the course section says so; it teaches several topics), call it once per topic, each time with `skillId` set to the topic just finished and only after that topic's own final problem: " +
+			"it makes that one topic learned, and after it you go on with the next topic instead of wrapping up (the course section says how).",
 		parameters: finishLessonInput,
-		execute: serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
+		execute: async (toolCallId, input, signal) => {
+			const walk = ctx.walk && ctx.walk.skills.length > 1 ? ctx.walk : undefined;
+			if (!walk) return oneSkill(toolCallId, input, signal);
+			const ids = walk.skills.map((s) => s.id);
+			const nameOf = (id: string) => walk.skills.find((s) => s.id === id)?.name ?? id;
 			const record = ctx.chatStore.getChat(ctx.chatId);
-			if (record && sessionFinishOf(record.messages)) return "The lesson was already finished — wrap up without a new question.";
-			const text = "Logged: the lesson is finished and its skill now counts as learned. Wrap up in a few sentences — what they can now do, and what to practice — and pose no new question.";
-			const depths = ctx.depths?.();
-			return depths && Object.keys(depths).length > 0 ? { text, details: { depths: { ...depths } } } : text;
-		}),
+			const walkLink = { skillIds: ids, lectureWalk: true };
+			const done = new Set([...(record ? walkProgressOf(record.messages, walkLink).done : []), ...walkProgressOf([...(ctx.liveMessages?.() ?? [])], walkLink).done]);
+			if (ids.every((id) => done.has(id))) {
+				return serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => "Every topic of this lecture walk was already finished — wrap up without a new question.")(toolCallId, input, signal);
+			}
+			const open = ids.filter((id) => !done.has(id));
+			const openLine = `The next open topic is ${nameOf(open[0]!)} [${open[0]}].`;
+			const skillId = (input as { skillId?: unknown }).skillId;
+			const problem =
+				typeof skillId !== "string" || skillId.trim() === ""
+					? `${WALK_TOPIC_REFUSAL_HEAD} this lecture walk has several topics: name the one this finish is for in \`skillId\`. ${openLine}`
+					: !ids.includes(skillId)
+						? `${WALK_TOPIC_REFUSAL_HEAD} "${skillId}" is not a topic of this lecture walk. Copy one exactly: ${open.map((id) => `${id} (${nameOf(id)})`).join(", ")}.`
+						: done.has(skillId)
+							? `${WALK_TOPIC_REFUSAL_HEAD} ${nameOf(skillId)} [${skillId}] is already finished in this session. ${openLine}`
+							: // Neon review of S1, finding 2: the walk goes in lecture order, one topic at a time
+								skillId !== open[0]
+								? `${WALK_TOPIC_REFUSAL_HEAD} this lecture walk goes in lecture order, and ${nameOf(skillId)} [${skillId}] is not the open topic. ${openLine} Teach it, pose its own final problem, and finish it (\`skillId\` "${open[0]}") before going on.`
+								: null;
+			if (problem) return invalidInputResult(FINISH_LESSON_TOOL, [problem]);
+			const id = skillId as string;
+			const left = open.filter((x) => x !== id);
+			return serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
+				const next = left[0];
+				const text = walkTopicFinishedText(nameOf(id), ids.length - left.length, ids.length, next !== undefined ? nameOf(next) : undefined, next);
+				const depths = ctx.depths?.();
+				return { text, details: { ...(depths && Object.keys(depths).length > 0 ? { depths: { ...depths } } : {}), skillId: id, walkSkills: ids } };
+			})(toolCallId, input, signal);
+		},
 	};
 }
 

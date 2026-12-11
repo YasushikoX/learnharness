@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { PlusIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import type { TodayCourse } from "@/src/core";
+import { weightTier, type SkillWeightValue, type TodayCourse, type WeightTier } from "@/src/core";
+import { WeightChip } from "@/components/weight-chip";
 import { SidebarToggle } from "@/components/sidebar";
 import { HEAD_COUNT, PAGE_HEAD } from "@/components/section-heads";
 import { todayItemCount, useStartReview, useTodayCourses } from "@/components/today-section";
@@ -39,14 +40,34 @@ export function examDaysLine(daysLeft: number | undefined, title?: string): stri
 	return daysLeft === 1 ? `1 day to ${name}` : `${daysLeft} days to ${name}`;
 }
 
-/** The page's next task (UI round 1b): the first course's review when one is due, else its first lesson. Pure. */
-export function todayHero(courses: readonly TodayCourse[]): { courseId: string; kind: "review" } | { courseId: string; kind: "learn"; skillId: string } | null {
+/** The page's next task (UI round 1b): the first course's recommendation (lectures first, Astra review findings 2, 8:
+ *  its class page's Continue, the same words and action; manager ruling on the re-check: the recommendation leads, ahead
+ *  of a due review, on the hero AND in each class's rows, as on the class page), else its review when one is due, else its first lesson (an
+ *  older server sends no recommendation). Pure. */
+export function todayHero(courses: readonly TodayCourse[]): { courseId: string; kind: "focus" } | { courseId: string; kind: "review" } | { courseId: string; kind: "learn"; skillId: string } | null {
 	for (const c of courses) {
+		if (c.focus) return { courseId: c.courseId, kind: "focus" };
 		if (c.reviewDue > 0) return { courseId: c.courseId, kind: "review" };
 		const first = c.lessons[0];
 		if (first) return { courseId: c.courseId, kind: "learn", skillId: first.skillId };
 	}
 	return null;
+}
+
+/** A Today lesson's weight chip: its resolved tier when the server sends it ("unweighed": none; Astra review, finding 9,
+ *  so an explicit Light shows), else the older reading (a weight other than the default 1). Pure. */
+export function lessonTier(l: Pick<TodayCourse["lessons"][number], "weight" | "tier">): WeightTier | undefined {
+	if (l.tier !== undefined) return l.tier === "unweighed" ? undefined : l.tier;
+	return l.weight !== 1 ? weightTier(l.weight as SkillWeightValue, true) : undefined;
+}
+
+/** Where Today's Continue goes: the walk's own chat (Resume), the class page's pace dialog for a walk (?study=) or a
+ *  topic (?learn=, with its lecture), or a practice session started at once ("practice"). Pure. */
+export function focusTarget(courseId: string, f: NonNullable<TodayCourse["focus"]>): { href: string } | { practice: Record<string, unknown> } {
+	if (f.action === "resume" && f.chatId) return { href: `/chat/${f.chatId}` };
+	if ((f.action === "study" || f.action === "resume") && f.lectureId) return { href: `/course/${courseId}?study=${encodeURIComponent(f.lectureId)}` };
+	if (f.action === "practice" && f.skillId) return { practice: { mode: "practice", skillId: f.skillId, ...(f.lectureId ? { lectureId: f.lectureId } : {}) } };
+	return { href: `/course/${courseId}?learn=${encodeURIComponent(f.skillId ?? "")}${f.lectureId ? `&lecture=${encodeURIComponent(f.lectureId)}` : ""}` };
 }
 
 const reviewText = (c: TodayCourse) => (c.reviewBatch < c.reviewDue ? `Review · ${c.reviewBatch} of ${c.reviewDue}` : `Review · ${c.reviewDue}`);
@@ -66,12 +87,17 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 		}
 	};
 	const courses = useTodayCourses(initial) ?? initial;
-	const { busy, startReview } = useStartReview();
+	const { busy, startReview, startSession } = useStartReview();
+	const runFocus = (courseId: string, f: NonNullable<TodayCourse["focus"]>) => {
+		const t = focusTarget(courseId, f);
+		if ("href" in t) router.push(t.href);
+		else void startSession(courseId, t.practice);
+	};
 	const count = todayItemCount(courses);
 	const hero = todayHero(courses);
 	const heroCourse = hero ? courses.find((c) => c.courseId === hero.courseId) : undefined;
 	const heroLesson = hero?.kind === "learn" ? heroCourse?.lessons.find((l) => l.skillId === hero.skillId) : undefined;
-	const learn = (courseId: string, skillId: string) => router.push(`/course/${courseId}?learn=${encodeURIComponent(skillId)}`);
+	const learn = (courseId: string, skillId: string, lectureId?: string) => router.push(`/course/${courseId}?learn=${encodeURIComponent(skillId)}${lectureId ? `&lecture=${encodeURIComponent(lectureId)}` : ""}`);
 	return (
 		<div className="relative h-dvh overflow-y-auto">
 			<header className="lh-drag z-10 bg-background pb-2 pt-[calc(0.5rem+var(--lh-safe-top))] sm:sticky sm:top-0">
@@ -120,21 +146,26 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 												{DUE_DOT}
 												<span className="whitespace-nowrap">{reviewText(heroCourse)}</span>
 											</>
+										) : hero.kind === "focus" ? (
+											<span className="line-clamp-2 break-words" data-testid="today-next-focus">
+												{heroCourse.focus?.text}
+												{heroCourse.focus?.tier && heroCourse.focus.tier !== "unweighed" && <WeightChip tier={heroCourse.focus.tier} className="ml-2 align-middle" testid="today-next-tier" />}
+											</span>
 										) : (
 											<span className="line-clamp-2 break-words">
 												{heroLesson?.name}
-												{heroLesson && heroLesson.weight !== 1 && <span className="ml-2 text-meta font-normal text-muted-foreground">w{heroLesson.weight}</span>}
+												{heroLesson && lessonTier(heroLesson) && <WeightChip tier={lessonTier(heroLesson)} className="ml-2 align-middle" testid="today-next-tier" />}
 											</span>
 										)}
 									</span>
 									<button
 										type="button"
 										className={BTN_PRIMARY}
-										disabled={hero.kind === "review" && busy}
+										disabled={hero.kind !== "learn" && busy}
 										data-testid="today-next-start"
-										onClick={() => (hero.kind === "review" ? void startReview(hero.courseId) : learn(hero.courseId, hero.skillId))}
+										onClick={() => (hero.kind === "review" ? void startReview(hero.courseId) : hero.kind === "focus" ? heroCourse.focus && runFocus(hero.courseId, heroCourse.focus) : learn(hero.courseId, hero.skillId, heroLesson?.lectureId))}
 									>
-										Start
+										{hero.kind === "focus" ? (heroCourse.focus?.action === "resume" ? "Resume" : "Continue") : "Start"}
 									</button>
 								</div>
 							</section>
@@ -142,8 +173,9 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 						{courses.map((c) => {
 							const days = examDaysLine(c.daysLeft, c.examTitle);
 							const showReview = c.reviewDue > 0 && !(hero?.kind === "review" && hero.courseId === c.courseId);
+							const showFocus = c.focus !== undefined && !(hero?.kind === "focus" && hero.courseId === c.courseId);
 							const lessons = c.lessons.filter((l) => !(hero?.kind === "learn" && hero.courseId === c.courseId && hero.skillId === l.skillId));
-							if (!showReview && lessons.length === 0) return null;
+							if (!showReview && !showFocus && lessons.length === 0) return null;
 							return (
 								<section key={c.courseId} data-testid={`today-course-${c.courseId}`}>
 									<div className="flex items-baseline justify-between gap-3 pb-2">
@@ -153,6 +185,17 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 										{days && <span className="shrink-0 whitespace-nowrap text-meta text-muted-foreground">{days}</span>}
 									</div>
 									<div className="divide-y divide-border border-y border-border">
+										{showFocus && c.focus && (
+											<div className={ROW} data-testid="today-focus">
+												<span className="min-w-0 truncate">
+													{c.focus.text}
+													{c.focus.tier && c.focus.tier !== "unweighed" && <WeightChip tier={c.focus.tier} className="ml-2 align-middle" testid={`today-focus-tier-${c.courseId}`} />}
+												</span>
+												<button type="button" className={BTN} disabled={busy} onClick={() => c.focus && runFocus(c.courseId, c.focus)}>
+													{c.focus.action === "resume" ? "Resume" : "Continue"}
+												</button>
+											</div>
+										)}
 										{showReview && (
 											<div className={ROW} data-testid="today-review">
 												<span className="flex min-w-0 items-center gap-2">
@@ -164,13 +207,14 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 												</button>
 											</div>
 										)}
+										{lessons.length > 0 && c.focus && <div className="pb-0.5 pt-2 text-meta font-medium text-muted-foreground" data-testid="today-new-head">Next new topics</div>}
 										{lessons.map((l) => (
 											<div key={l.skillId} className={ROW} data-testid="today-learn">
 												<span className="min-w-0 truncate">
 													{l.name}
-													{l.weight !== 1 && <span className={HEAD_COUNT}>w{l.weight}</span>}
+													{lessonTier(l) && <WeightChip tier={lessonTier(l)} className="ml-2 align-middle" testid={`today-tier-${l.skillId}`} />}
 												</span>
-												<button type="button" className={BTN} onClick={() => learn(c.courseId, l.skillId)}>
+												<button type="button" className={BTN} onClick={() => learn(c.courseId, l.skillId, l.lectureId)}>
 													Learn
 												</button>
 											</div>

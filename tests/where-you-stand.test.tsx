@@ -566,7 +566,8 @@ describe("Next up follows the gaps", () => {
 		assert.deepEqual(before, [a, c, d], "topological, before any lecture");
 		lectures.createLecture(courseId, { n: 1, date: inDays(-7), skillIds: [d] });
 		lectures.createLecture(courseId, { n: 2, date: inDays(14), skillIds: [c] });
-		assert.deepEqual(courses.courseView(courseId)!.nextUp, [d, a, c], "lecture 1 (covered) teaches d");
+		// lectures first (2026-12-11): the lecture timeline's order; a skill no lecture teaches comes after the lectures
+		assert.deepEqual(courses.courseView(courseId)!.nextUp, [d, c, a], "lecture 1 (covered) teaches d, lecture 2 c; a is in no lecture");
 		assess.createAssessment(courseId, { kind: "quiz", title: "Quiz 3", date: inDays(20) });
 		const view = courses.courseView(courseId)!;
 		assert.deepEqual(view.nextUp, [d, c, a], "the quiz (no skills of its own) needs the lectures before it: d and c");
@@ -738,7 +739,9 @@ describe("Short question edits everything about the class", () => {
 		assert.match(text, /The learner has learned what Lecture 1 covers\./);
 		assert.match(text, /Behind: 2 skills from lectures the class has covered are not learned: Poles, Bode\./);
 		assert.match(text, /- Quiz 3 \(quiz\) · \w{3} \d{1,2} \w{3} \d{4} · in 2 days · needs 3 skills: 1 learned \(Laplace\), 2 not yet: Poles \(Lecture 2\), Bode \(Lecture 3\)\./);
-		assert.match(text, /The most urgent gap: Poles; the class page's Start begins it\./);
+		// Astra review, finding 8: with a study focus the action claim is the page's Continue; the gap is a readiness fact
+		assert.match(text, /For readiness, the most urgent not-learned skill: Poles\./);
+		assert.doesNotMatch(text, /the class page's Start begins it/);
 		assert.equal(toolResults(chatId).find((r) => r.toolCallId === "ov1")!.details, null, "read-only: no change card");
 		assert.equal(partShows({ type: "tool-class_overview", state: "output-available" }), false);
 		const after = getCourse(courseId);
@@ -810,6 +813,15 @@ describe("the class page: the card and the lecture list in each state", () => {
 		assert.doesNotMatch(plain, /where-you-stand|course-gap/);
 		assert.match(plain, /data-testid="course-today-lesson-d"/, "no lectures: today's first lesson as before");
 		assert.doesNotMatch(section(base), /where-you-stand/, "nothing to stand on: no block");
+		// lectures first: with the Continue card the block is compact: the mode line steers, so no "You" line and no
+		// "Behind · N skills" verdict competing with it; the class position and the next test stay
+		const compact = renderToStaticMarkup(
+			<InteractionLayersProvider>
+				<ExamPlanSection courseId="course_1" plan={planOf()} names={names} weightOf={() => 1} nextUp={["b", "d"]} learningCount={0} readiness={null} hasWeights={false} weighing={false} canWeigh busy={false} onStart={() => {}} onChanged={() => {}} standing={behind} focusCard={<div data-testid="study-focus">Quiz 3 in 3 days: heaviest gaps first</div>} />
+			</InteractionLayersProvider>,
+		);
+		assert.match(compact, /data-testid="study-focus"[\s\S]*data-testid="standing-class"[\s\S]*data-testid="standing-next"/);
+		assert.doesNotMatch(compact, /standing-verdict|Behind ·|standing-you/);
 		const locked = section({ ...behind, start: { skillId: "a", gapId: "b", why: "assessment" } });
 		assert.match(locked, /First, for Poles[\s\S]*Laplace/);
 		// the block alone, the class line as a button to correct it
