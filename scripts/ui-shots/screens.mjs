@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ids } from "./scenario.mjs";
 import { captureSmallSurfaces } from "./small-surfaces.mjs";
+import { captureLecturesFirst } from "./lectures-first.mjs";
 
 const desktop = { width: 1440, height: 900, deviceScaleFactor: 2 };
 const narrow = { width: 1024, height: 768, deviceScaleFactor: 2 };
@@ -188,9 +189,16 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		withLessonComposer, withCourse, withEmptyLibrary,
 	});
 
+	// Lectures first (2026-12-11): the lecture timeline (lectures-first.mjs), from the fixture's patched course view.
+	const lecturesFirst = () => captureLecturesFirst({ page, theme, desktop, narrow, testId, visit, visible, click, scroll, settle, capture, route });
+
 	try {
 		if (process.env.LH_UI_SHOTS_SMALL_ONLY === "1") {
 			await small();
+			return entries;
+		}
+		if (process.env.LH_UI_SHOTS_LEC_ONLY === "1") {
+			await lecturesFirst();
 			return entries;
 		}
 		await visit("/today", testId(`today-course-${ids.biology}`));
@@ -587,6 +595,7 @@ export async function captureScreens({ page, origin, theme, stage, signal, withL
 		await visible(testId("setup-name-saved"));
 		await capture(64, "new-class-named", "The new class after typing its name and Enter: the quiet Saved tick, and the name in the top bar.");
 
+		await lecturesFirst();
 		await small();
 		return entries;
 	} catch (error) {

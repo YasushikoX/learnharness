@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { PlusIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import type { TodayCourse } from "@/src/core";
+import { weightTier, type SkillWeightValue, type TodayCourse } from "@/src/core";
+import { WeightChip } from "@/components/weight-chip";
 import { SidebarToggle } from "@/components/sidebar";
 import { HEAD_COUNT, PAGE_HEAD } from "@/components/section-heads";
 import { todayItemCount, useStartReview, useTodayCourses } from "@/components/today-section";
@@ -123,7 +124,7 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 										) : (
 											<span className="line-clamp-2 break-words">
 												{heroLesson?.name}
-												{heroLesson && heroLesson.weight !== 1 && <span className="ml-2 text-meta font-normal text-muted-foreground">w{heroLesson.weight}</span>}
+												{heroLesson && heroLesson.weight !== 1 && <WeightChip tier={weightTier(heroLesson.weight as SkillWeightValue, true)} className="ml-2 align-middle" testid="today-next-tier" />}
 											</span>
 										)}
 									</span>
@@ -168,7 +169,7 @@ export function TodayPage({ initial, hasClasses = true }: { initial: TodayCourse
 											<div key={l.skillId} className={ROW} data-testid="today-learn">
 												<span className="min-w-0 truncate">
 													{l.name}
-													{l.weight !== 1 && <span className={HEAD_COUNT}>w{l.weight}</span>}
+													{l.weight !== 1 && <WeightChip tier={weightTier(l.weight as SkillWeightValue, true)} className="ml-2 align-middle" testid={`today-tier-${l.skillId}`} />}
 												</span>
 												<button type="button" className={BTN} onClick={() => learn(c.courseId, l.skillId)}>
 													Learn

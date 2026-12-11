@@ -166,7 +166,9 @@ function PositionEditor({ courseId, standing, onDone }: { courseId: string; stan
 }
 
 /** The block itself (inside the Next up card, above its Start). */
-export function WhereYouStand({ courseId, standing, onChanged, now }: { courseId: string; standing: CourseStandingView; onChanged?: () => void; now?: number }) {
+/** `compact` (lectures first, 2026-12-11): the class page's lecture timeline shows what you have learned per lecture and the
+ *  Continue action says what is next, so the "You" line is left out; the class position (editable) and the next test stay. */
+export function WhereYouStand({ courseId, standing, onChanged, now, compact = false }: { courseId: string; standing: CourseStandingView; onChanged?: () => void; now?: number; compact?: boolean }) {
 	const [editing, setEditing] = useState(false);
 	const lines = standingLines(standing, now);
 	const row = (label: string, value: React.ReactNode, testid: string) => (
@@ -204,7 +206,7 @@ export function WhereYouStand({ courseId, standing, onChanged, now }: { courseId
 					),
 					"standing-class",
 				)}
-			{lines.youLine && row("You", <span className="block truncate">{lines.youLine}</span>, "standing-you")}
+			{!compact && lines.youLine && row("You", <span className="block truncate">{lines.youLine}</span>, "standing-you")}
 			{lines.nextLine && row("Next", <span className="block truncate">{lines.nextLine}</span>, "standing-next")}
 			{lines.verdict && (
 				<p className={cn("pt-1 text-meta font-medium", lines.verdict.behind ? "text-warning" : "text-muted-foreground")} data-testid="standing-verdict">

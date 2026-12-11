@@ -853,7 +853,11 @@ describe("the exam plan on the page", () => {
 		assert.match(html, /needs 1 lesson\/day\s· your pace 1\.2\/day\s· on track/);
 		assert.match(html, /Review · 4</);
 		assert.match(html, /Learn today[\s\S]*Taylor series/);
-		assert.match(html, /w3/);
+		// lectures first (2026-12-11): the weight reads as its words (the shared chip), not "w3"; a default weight in a class nobody
+		// has weighed says nothing (Row reduction is weight 1 here)
+		assert.match(html, /Heavy on exam/);
+		assert.ok(!/>w3</.test(html), "no bare w3");
+		assert.ok(!html.includes('data-testid="weight-tier-sk_b"'), "an unweighed class's default weight shows no chip");
 		assert.ok(html.indexOf("course-next-up") < html.indexOf("course-exam-countdown"), "Next up first, the exam beside it");
 		assert.match(html, />Read exams</, "unweighed: the card holds the button");
 		assert.ok(!html.includes('data-testid="course-exam-date"'), "with a date set the field is a setting, not on the card");
