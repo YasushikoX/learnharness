@@ -90,6 +90,9 @@ jobs:
         shell: cmd
     env:
       LH_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      # Next's type check outgrew Node's default ~2 GB heap on GitHub's macOS runner (build 8 ran out of memory);
+      # both hosted runners have 7 GB or more.
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -123,6 +126,9 @@ jobs:
         shell: bash
     env:
       LH_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      # Next's type check outgrew Node's default ~2 GB heap on GitHub's macOS runner (build 8 ran out of memory);
+      # both hosted runners have 7 GB or more.
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
