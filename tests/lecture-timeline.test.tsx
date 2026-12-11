@@ -82,15 +82,16 @@ describe("lecture timeline helpers", () => {
 	});
 
 	it("walk and practice buttons: disabled with a reason when they cannot work, skipped topics left out", () => {
-		const [l1, l2, l3, , l5] = patched("lectures").lecturesProgress.lectures as [LecturesProgressView["lectures"][number], ...LecturesProgressView["lectures"]];
+		const lectures = patched("lectures").lecturesProgress.lectures;
+		const [l1, l2, l3, l5] = [lectures[0]!, lectures[1]!, lectures[2]!, lectures[4]!];
 		// every topic got: no walk, a plain sentence why
 		assert.deepEqual(T.walkState(l1), { enabled: false, reason: "Everything in Lecture 1 is done: practice or review it instead." });
 		assert.equal(T.walkState(l2).enabled, true);
 		// a skipped topic is not a gap of the walk
 		assert.equal(T.walkState(l2, new Set(["sk_glycolysis"])).enabled, false);
 		// practice: learned (got or shaky) topics only
-		assert.deepEqual(T.practiceState(l3!), { enabled: true, skillIds: ["sk_ferment", "sk_citric"] });
-		assert.deepEqual(T.practiceState(l5!), { enabled: false, skillIds: [], reason: "Learn something in this lecture first." });
+		assert.deepEqual(T.practiceState(l3), { enabled: true, skillIds: ["sk_ferment", "sk_citric"] });
+		assert.deepEqual(T.practiceState(l5), { enabled: false, skillIds: [], reason: "Learn something in this lecture first." });
 		// a lecture with no placed topics cannot be walked
 		const l7 = patched("lectures").lecturesProgress.lectures[6]!;
 		assert.equal(T.walkState(l7).enabled, false);
