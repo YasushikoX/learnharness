@@ -18,6 +18,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
 import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL, sessionFinishOf, walkProgressOf, WALK_TOPIC_REFUSAL_HEAD } from "../../core/course-session.ts";
 import type { Depth } from "../../core/depth.ts";
+import type { LhMessage } from "../../core/native-messages.ts";
 import { explainInputBase, explainInputProblems, quizInputBase, quizInputProblems } from "../../core/question-core.ts";
 import type { PlacementProgress } from "../../core/placement-frontier.ts";
 import { figureInputProblems } from "../../core/figures/index.ts";
@@ -64,6 +65,9 @@ export function finishLessonTool(ctx: {
 	/** Lectures first (2026-12-11): a lecture walk's topics, in walk order. With more than one, each call finishes ONE
 	 *  topic (`skillId`, required) and is stamped with it and the walk (core/course-session.ts walkStampOf). */
 	walk?: FinishWalk;
+	/** The turn's live transcript (the agent's state; Neon review of S1, finding 1): a walk's finished topics are read from
+	 *  the stored record AND this, so a topic finished earlier in the same turn (not saved until the turn ends) counts. */
+	liveMessages?: () => readonly LhMessage[];
 }): AgentTool<typeof finishLessonInput> {
 	const oneSkill = serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
 		const record = ctx.chatStore.getChat(ctx.chatId);
@@ -89,7 +93,8 @@ export function finishLessonTool(ctx: {
 			const ids = walk.skills.map((s) => s.id);
 			const nameOf = (id: string) => walk.skills.find((s) => s.id === id)?.name ?? id;
 			const record = ctx.chatStore.getChat(ctx.chatId);
-			const done = new Set(record ? walkProgressOf(record.messages, { skillIds: ids, lectureWalk: true }).done : []);
+			const walkLink = { skillIds: ids, lectureWalk: true };
+			const done = new Set([...(record ? walkProgressOf(record.messages, walkLink).done : []), ...walkProgressOf([...(ctx.liveMessages?.() ?? [])], walkLink).done]);
 			if (ids.every((id) => done.has(id))) {
 				return serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => "Every topic of this lecture walk was already finished — wrap up without a new question.")(toolCallId, input, signal);
 			}
@@ -103,7 +108,10 @@ export function finishLessonTool(ctx: {
 						? `${WALK_TOPIC_REFUSAL_HEAD} "${skillId}" is not a topic of this lecture walk. Copy one exactly: ${open.map((id) => `${id} (${nameOf(id)})`).join(", ")}.`
 						: done.has(skillId)
 							? `${WALK_TOPIC_REFUSAL_HEAD} ${nameOf(skillId)} [${skillId}] is already finished in this session. ${openLine}`
-							: null;
+							: // Neon review of S1, finding 2: the walk goes in lecture order, one topic at a time
+								skillId !== open[0]
+								? `${WALK_TOPIC_REFUSAL_HEAD} this lecture walk goes in lecture order, and ${nameOf(skillId)} [${skillId}] is not the open topic. ${openLine} Teach it, pose its own final problem, and finish it (\`skillId\` "${open[0]}") before going on.`
+								: null;
 			if (problem) return invalidInputResult(FINISH_LESSON_TOOL, [problem]);
 			const id = skillId as string;
 			const left = open.filter((x) => x !== id);

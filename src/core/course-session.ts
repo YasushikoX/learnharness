@@ -86,6 +86,12 @@ const FINISH_TOOLS: ReadonlySet<string> = new Set([FINISH_LESSON_TOOL, FINISH_SE
  *  answered final problem still stands for the corrected call. */
 export const WALK_TOPIC_REFUSAL_HEAD = "Refused (topic):";
 
+/** A lecture walk's second finish_lesson in one assistant message (Neon review of S1, finding 1): refused, one topic per
+ *  message, so the next topic can never be finished on the previous topic's final problem. */
+export const WALK_SIBLING_FINISH_REASON =
+	`${WALK_TOPIC_REFUSAL_HEAD} one topic per message: this message already calls ${FINISH_LESSON_TOOL}. Finish the open topic first; ` +
+	"each next topic is taught and gets its own final problem before its own finish.";
+
 /** Lectures first (2026-12-11): what finish_lesson stamps on its result in a lecture walk ("Study this lecture"): the
  *  topic it finished and the walk's topics. Read from a result's `details`; null when it carries none (every other
  *  lesson, and every older record). */

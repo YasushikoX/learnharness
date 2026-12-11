@@ -34,15 +34,19 @@ export interface LessonGradeContext {
 	/** Lectures first (2026-12-11): a lecture walk's topics. A finish naming one of them (its `skillId`) is graded for
 	 *  THAT topic; `skill` is the fallback (the walk's current topic). */
 	walkSkills?: ReadonlyArray<{ id: string; name: string }>;
+	/** A lecture walk's per-topic reads: the learned prerequisites a topic's recall opener may test (Neon review of S1,
+	 *  finding 2: openers are graded against the finished topic's prerequisites, not the turn's first topic's). */
+	walkTopics?: Readonly<Record<string, { openerSkills?: ReadonlyArray<{ id: string; name: string }> }>>;
 }
 
 async function gradeOpeners(
 	grader: NonNullable<ReturnType<typeof installedPracticeGrader>>,
 	openers: ReturnType<typeof recallOpenersOf>,
 	ctx: LessonGradeContext,
+	openerSkills: LessonGradeContext["openerSkills"],
 	signal: AbortSignal | undefined,
 ): Promise<Array<{ skill: string; grade: Grade }>> {
-	const names = new Map((ctx.openerSkills ?? []).map((s) => [s.id, s.name]));
+	const names = new Map((openerSkills ?? []).map((s) => [s.id, s.name]));
 	const graded = await Promise.all(
 		openers
 			.filter((o) => names.has(o.skill))
@@ -71,7 +75,11 @@ export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallCo
 		// the live list may not hold this assistant message yet: add it so the finish call is in the span
 		const live = context.messages as unknown as LhMessage[];
 		const holdsFinish = live.some((m) => (m as { role?: string }).role === "assistant" && (m as AssistantMessage).content.some((b) => b.type === "toolCall" && b.id === toolCall.id));
-		const span = finalProblemSpanOf(holdsFinish ? live : [...live, assistantMessage as unknown as LhMessage], toolCall.id);
+		const full = holdsFinish ? live : [...live, assistantMessage as unknown as LhMessage];
+		// Neon review of S1, finding 1: a lecture walk grades only THIS topic's span (after the previous topic's clean
+		// finish), so a topic with no final problem of its own is never graded, or depth-stamped, on the previous one's
+		const topicSpan = ctx.walkSkills ? sinceLastLessonFinish(full) : live;
+		const span = finalProblemSpanOf(ctx.walkSkills ? topicSpan : full, toolCall.id);
 		// no final problem in the transcript (the finish gate let the call through after its refusal cap): nothing to grade,
 		// and the finish is no clean evidence of any depth (CR1 review fix 5; core/mastery.ts isCleanEvidence)
 		if (span.length === 0) return { details: { ...called, noFinal: true } };
@@ -84,7 +92,6 @@ export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallCo
 		try {
 			// the hints taken on the lesson's earlier checks ride after the final problem's lines (owner, 2026-11-19)
 			// (a lecture walk: only this topic's span, after the previous topic's finish)
-			const topicSpan = ctx.walkSkills ? sinceLastLessonFinish(live) : live;
 			const hints = lessonHintsBlock(topicSpan, toolCall.id);
 			const transcript = [renderFinalProblemSpan(span, toolCall.id), hints].filter(Boolean).join("\n\n");
 			const outcome = await grader({ skills: [skill], transcript, difficulty: "final problem of a lesson", ...(hints ? { lessonHints: true } : {}) }, signal, ctx.sessionModel);
@@ -93,7 +100,9 @@ export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallCo
 			if (grade === "again") return { content: [{ type: "text", text: FINISH_NOT_PASSED_TEXT }], details: withOwn(details), isError: true };
 			// The recall openers (owner, 2026-11-13) count as reviews of their skills. They are graded once, when the lesson
 			// finishes; an opener the grader could not grade adds no evidence (nothing is guessed).
-			const openers = await gradeOpeners(grader, recallOpenersOf(topicSpan, toolCall.id), ctx, signal);
+			// a walk: the finished topic's own prerequisites
+			const openerSkills = ctx.walkTopics ? ctx.walkTopics[skill.id]?.openerSkills : ctx.openerSkills;
+			const openers = await gradeOpeners(grader, recallOpenersOf(topicSpan, toolCall.id), ctx, openerSkills, signal);
 			return { details: withOwn({ ...details, ...(openers.length > 0 ? { openers } : {}) }) };
 		} catch (err) {
 			if (signal?.aborted) return { details: withOwn({ grades: [] }) };

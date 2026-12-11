@@ -34,6 +34,7 @@ import { healToolRecord } from "./tools/heal.ts";
 import { verifyQuestion } from "./question-verify.ts";
 import type { GraphStore } from "../core/ports.ts";
 import type { LessonVocabulary } from "../core/coverage-ledger.ts";
+import type { LhMessage } from "../core/native-messages.ts";
 import type { Depth } from "../core/depth.ts";
 
 export { jobTools };
@@ -500,11 +501,17 @@ export interface TeacherToolContext extends PlanToolContext {
 		openerSkills?: ReadonlyArray<{ id: string; name: string }>;
 		/** The skill's vocabulary finish check (WP5, core/coverage-ledger.ts); absent without coverage. */
 		vocabulary?: LessonVocabulary;
-		/** The skill's required depth, read live (CR1 review fix 4): stamped on the final problem when it is posed. */
-		depth?: () => Depth | undefined;
+		/** The skill's required depth, read live (CR1 review fix 4): stamped on the final problem when it is posed. A lecture
+		 *  walk's reads the depth of the topic open in `live` (the turn's messages; Neon review of S1, finding 2). */
+		depth?: (live: readonly LhMessage[]) => Depth | undefined;
 		/** Lectures first (2026-12-11): a lecture walk's topics (`skill` is its current one): each finish is graded for the
 		 *  topic it names. */
 		walkSkills?: ReadonlyArray<{ id: string; name: string }>;
+		/** A lecture walk's topic open in the given messages (the turn's live list), read with what the stored record already
+		 *  finished. Absent: the first walk topic not finished in the given messages. */
+		activeTopic?: (live: readonly LhMessage[]) => string | undefined;
+		/** A lecture walk's per-topic reads: its learned prerequisites (recall openers) and its vocabulary finish check. */
+		walkTopics?: Readonly<Record<string, { openerSkills?: ReadonlyArray<{ id: string; name: string }>; vocabulary?: LessonVocabulary }>>;
 	};
 }
 

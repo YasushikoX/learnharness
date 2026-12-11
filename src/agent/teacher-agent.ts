@@ -18,7 +18,7 @@ import { practiceTools, createPracticeGate, type PracticeGate, type PracticeTool
 import { pluginProblemTools, isPluginProblemPoseAcknowledgment, type NativePluginProblemContribution } from "./plugin-problem-tools.ts";
 import { placementProbeTool, placementRecallTool } from "./tools/course.ts";
 import { placementGradeAfterReadSketchHook } from "./placement-grade.ts";
-import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL } from "../core/course-session.ts";
+import { FINISH_LESSON_TOOL, FINISH_SESSION_TOOL, WALK_SIBLING_FINISH_REASON, walkProgressOf } from "../core/course-session.ts";
 import { finishVocabularyProblem, lessonCoverageAtFinish, vocabularyRefusalText, type LessonVocabulary } from "../core/coverage-ledger.ts";
 import { messagesSeenAtFinish } from "../core/learner-seen.ts";
 import { hasUnreadPlacementSketch, placementProgressOf, type PlacementProgress, type PlacementSkillInfo } from "../core/placement-frontier.ts";
@@ -370,7 +370,12 @@ export function baseAgentOptions(
 	lessonVocabulary?: LessonVocabulary,
 	/** A course Learn session's required depth for its skill, read live (CR1 review fix 4): stamped on the final problem
 	 *  when it is posed (core/final-problem.ts stampFinalDepth). */
-	lessonDepth?: () => Depth | undefined,
+	lessonDepth?: (live: readonly LhMessage[]) => Depth | undefined,
+	/** A lecture walk with more than one topic (Neon review of S1, findings 1 and 2): its open topic read LIVE from the
+	 *  turn's messages, and each topic's own vocabulary. The finish check, the coverage line and the final problem's depth
+	 *  stamp follow the open topic (a topic finished earlier in this turn moves it on); a second finish_lesson in one
+	 *  assistant message is refused (one topic per message). Absent: a one-skill lesson, `lessonVocabulary` as is. */
+	lessonWalk?: { activeTopic: (live: readonly LhMessage[]) => string | undefined; vocabularyOf: (skillId: string) => LessonVocabulary | undefined },
 ) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
 	// the session's conversation engine — practice rides the same
@@ -486,6 +491,12 @@ export function baseAgentOptions(
 			// allowance of one is per lesson, counted in SETTLED refusals (vocabularyRefusedBefore): two calls in one message
 			// are prepared before either result exists, so they are one refusal event and both get it.
 			const vocabularyRefusalOf = new WeakMap<object, { block: true; reason: string }>();
+			// a walk: the open topic's vocabulary; else the lesson's one
+			const vocabularyAt = (live: readonly LhMessage[]): LessonVocabulary | undefined => {
+				if (!lessonWalk) return lessonVocabulary;
+				const topic = lessonWalk.activeTopic(live);
+				return topic !== undefined ? lessonWalk.vocabularyOf(topic) : undefined;
+			};
 			return {
 				beforeToolCall: async (call: BeforeToolCallContext, signal?: AbortSignal) => {
 					const { assistantMessage, toolCall, context } = call;
@@ -500,6 +511,15 @@ export function baseAgentOptions(
 						}
 					}
 					if (kind === "teacher") {
+						// Neon review of S1, finding 1: a lecture walk finishes ONE topic per assistant message. Sibling finish calls
+						// are prepared before either result exists, so a second would pass the gates on the first one's final
+						// problem. Not capped (a capped budget would let it through) and, like every topic refusal, no attempt.
+						if (lessonGates && lessonWalk && toolCall.name === FINISH_LESSON_TOOL) {
+							const at = assistantMessage.content.findIndex((b) => b.type === "toolCall" && b.id === toolCall.id);
+							if (assistantMessage.content.slice(0, at < 0 ? 0 : at).some((b) => b.type === "toolCall" && b.name === FINISH_LESSON_TOOL)) {
+								return { block: true, reason: WALK_SIBLING_FINISH_REASON };
+							}
+						}
 						const refused =
 							refuse("prose", proseGateBlocks(context.messages, assistantMessage, toolCall.id, toolCall.name), proseGateReason(toolCall.name))
 							?? refuse("lead-floor", leadFloorBlocks(context.messages, assistantMessage, toolCall.id, toolCall.name), leadFloorReason(toolCall.name))
@@ -526,13 +546,14 @@ export function baseAgentOptions(
 						// never spends a refusal of the final-problem requirement. It counts only what had reached the learner when the call
 						// was made: this message's prose, not its sibling calls, which have not settled yet (core/learner-seen.ts).
 						// A setting, off by default (general.refuseFinishWithUnintroducedTerms, read into lessonVocabulary.refuse).
-						if (lessonGates && lessonVocabulary?.refuse === true && toolCall.name === FINISH_LESSON_TOOL) {
+						const finishVocabulary = lessonGates && toolCall.name === FINISH_LESSON_TOOL ? vocabularyAt(context.messages as unknown as LhMessage[]) : undefined;
+						if (lessonGates && finishVocabulary?.refuse === true && toolCall.name === FINISH_LESSON_TOOL) {
 							const sibling = vocabularyRefusalOf.get(assistantMessage);
 							if (sibling) return sibling;
 							let missing: ReturnType<typeof finishVocabularyProblem> = null;
 							try {
 								const seen = messagesSeenAtFinish(context.messages as unknown as LhMessage[], assistantMessage as unknown as LhMessage);
-								missing = finishVocabularyProblem(lessonVocabulary, seen, call.args);
+								missing = finishVocabularyProblem(finishVocabulary, seen, call.args);
 							} catch {
 								missing = null; // nothing in one chat may break a lesson turn: an unreadable transcript refuses nothing
 							}
@@ -552,7 +573,8 @@ export function baseAgentOptions(
 						// CR1 review fix 4: the final problem carries the depth it is asked at, from the moment it is posed
 						if (lessonGates && lessonDepth) {
 							try {
-								stampFinalDepth(toolCall, lessonDepth());
+								// a walk: the depth of the topic open NOW (one finished earlier in this turn moves it on)
+								stampFinalDepth(toolCall, lessonDepth(context.messages as unknown as LhMessage[]));
 							} catch {
 								/* a depth that cannot be read stamps nothing; the finish falls back to the live depth */
 							}
@@ -589,10 +611,13 @@ export function baseAgentOptions(
 			const after = (await afterToolCall?.(call, signal)) ?? noted;
 			// WP5: a clean finish records what the lesson covered of its listed terms, fixed as of now (the lesson result reads
 			// it back, so later lessons never change it); counted exactly as the vocabulary check counts.
-			if (lessonGates && lessonVocabulary && call.toolCall.name === FINISH_LESSON_TOOL && !(after?.isError ?? call.isError)) {
+			// (a lecture walk: the vocabulary of the topic this finish names, which is the open one: finish_lesson refuses any other)
+			const named = (call.toolCall.arguments as { skillId?: unknown } | undefined)?.skillId;
+			const finishedVocabulary = !lessonWalk ? lessonVocabulary : typeof named === "string" ? lessonWalk.vocabularyOf(named) : undefined;
+			if (lessonGates && finishedVocabulary && call.toolCall.name === FINISH_LESSON_TOOL && !(after?.isError ?? call.isError)) {
 				let coverage: ReturnType<typeof lessonCoverageAtFinish> = null;
 				try {
-					coverage = lessonCoverageAtFinish(lessonVocabulary, messagesSeenAtFinish(call.context.messages as unknown as LhMessage[], call.assistantMessage as unknown as LhMessage));
+					coverage = lessonCoverageAtFinish(finishedVocabulary, messagesSeenAtFinish(call.context.messages as unknown as LhMessage[], call.assistantMessage as unknown as LhMessage), call.toolCall.arguments);
 				} catch {
 					coverage = null; // no line rather than a broken finish
 				}
@@ -703,6 +728,19 @@ export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOption
 	return baseAgentOptions("prober", opts, Object.values(createProberTools(ctx, opts.toolToggles)));
 }
 
+/** A lecture walk's live topic reads for the lesson gates (Neon review of S1, findings 1 and 2): the open topic from the
+ *  given messages (the lesson's own reader, else the first topic not finished in them) and each topic's vocabulary.
+ *  Undefined for a one-skill lesson. */
+function lessonWalkOf(lesson: TeacherToolContext["lesson"]): Parameters<typeof baseAgentOptions>[9] {
+	const skills = lesson?.walkSkills;
+	if (!lesson || !skills || skills.length < 2) return undefined;
+	const link = { skillIds: skills.map((s) => s.id), lectureWalk: true };
+	return {
+		activeTopic: lesson.activeTopic ?? ((live) => walkProgressOf(live, link).next),
+		vocabularyOf: (id) => lesson.walkTopics?.[id]?.vocabulary ?? (lesson.vocabulary?.skillId === id ? lesson.vocabulary : undefined),
+	};
+}
+
 /**
  * The TEACHER (agent B): enters at planning (the probe is already
  * concluded — its assessment is in the transcript), owns plan_init and the
@@ -721,7 +759,7 @@ export function createTeacherAgent(
 	const gradeHook = ctx?.lesson ? lessonGradeHook(ctx.lesson) : undefined;
 	return baseAgentOptions("teacher", opts, Object.values(tools), ctx
 		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
-		: undefined, undefined, gradeHook, ctx?.lesson !== undefined, ctx?.lesson?.vocabulary, ctx?.lesson?.depth);
+		: undefined, undefined, gradeHook, ctx?.lesson !== undefined, ctx?.lesson?.vocabulary, ctx?.lesson?.depth, lessonWalkOf(ctx?.lesson));
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared

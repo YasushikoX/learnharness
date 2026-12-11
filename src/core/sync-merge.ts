@@ -331,6 +331,14 @@ function mergeChat(i: MergeInput & { local: string; remote: string }): MergeResu
 	if (isObj(out.course) && !validListing(out.course.vocabulary) && isObj(loserLink) && loserLink.courseId === out.course.courseId && validListing(loserLink.vocabulary)) {
 		out.course = { ...out.course, vocabulary: [...loserLink.vocabulary] };
 	}
+	// Neon review of S1, finding 3: the same for the lecture a session is filed under and its walk flag (both fixed at
+	// birth): a side without them (an older build's copy) must not drop them, and with them the walk's version stamp
+	if (isObj(out.course) && isObj(loserLink) && loserLink.courseId === out.course.courseId) {
+		const keep: Obj = {};
+		if (typeof out.course.lectureId !== "string" && typeof loserLink.lectureId === "string" && loserLink.lectureId !== "") keep.lectureId = loserLink.lectureId;
+		if (out.course.lectureWalk !== true && loserLink.lectureWalk === true) keep.lectureWalk = true;
+		if (Object.keys(keep).length > 0) out.course = { ...out.course, ...keep };
+	}
 	out.updatedAt = maxIso(l.updatedAt, r.updatedAt);
 	out.version = chatVersionFor(out);
 	return result(pretty(out), { loser, notes });

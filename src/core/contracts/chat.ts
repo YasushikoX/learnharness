@@ -121,15 +121,26 @@ export const CURRENT_CHAT_VERSION = 2;
  *  mergeChat). Ordinary chats keep CURRENT_CHAT_VERSION, so nothing else changes for older builds. */
 export const ASK_CHAT_VERSION = 3;
 
+/** The stamp of a chat that is a lecture walk over more than one topic (lectures first, Neon review of S1, finding 3).
+ *  A build without walks reads one finished topic as the whole session finished and every walk topic as learned, so
+ *  the record is stamped above what those builds accept for a Learn chat (CURRENT_CHAT_VERSION) and they refuse it, the
+ *  ASK_CHAT_VERSION pattern. The same number as Ask's: every older build's ceiling for a Learn chat is 2, and each
+ *  record's ceiling is its own (chatVersionFor). A one-topic session filed under a lecture keeps CURRENT_CHAT_VERSION. */
+export const LECTURE_WALK_CHAT_VERSION = 3;
+
 /** The newest chat record format this build reads (the refusal bound on read and in sync). */
-export const NEWEST_CHAT_VERSION = ASK_CHAT_VERSION;
+export const NEWEST_CHAT_VERSION = Math.max(ASK_CHAT_VERSION, LECTURE_WALK_CHAT_VERSION);
 
 /** The version a record is stamped with on every write: derived from the record, so it survives later writes and
  *  sync merges (the course link is stamped at birth and never changes). */
 export function chatVersionFor(record: { course?: unknown }): number {
 	const course = record.course;
-	const ask = typeof course === "object" && course !== null && (course as { mode?: unknown }).mode === "ask";
-	return ask ? ASK_CHAT_VERSION : CURRENT_CHAT_VERSION;
+	if (typeof course !== "object" || course === null) return CURRENT_CHAT_VERSION;
+	const link = course as { mode?: unknown; lectureWalk?: unknown; skillIds?: unknown };
+	if (link.mode === "ask") return ASK_CHAT_VERSION;
+	// a multi-topic lecture walk (core/course-session.ts isTopicWalk)
+	if (link.lectureWalk === true && Array.isArray(link.skillIds) && link.skillIds.length > 1) return LECTURE_WALK_CHAT_VERSION;
+	return CURRENT_CHAT_VERSION;
 }
 
 /** Per-session model and thinking choices for native conversation agents.

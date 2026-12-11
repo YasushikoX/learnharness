@@ -837,9 +837,13 @@ export function finishVocabularyProblem(lesson: LessonVocabulary | undefined, me
 
 /** What a clean finish records about the lesson's terms, fixed as of that moment (the lesson result reads it back, so a
  *  later lesson never changes it): the listed core items, how many were introduced, and the names of those left. Null
- *  when the lesson owed none. Pure given `introduced`. */
-export function lessonCoverageAtFinish(lesson: LessonVocabulary | undefined, messages: readonly LhMessage[]): { total: number; covered: number; left: string[] } | null {
+ *  when the lesson owed none, or (a lecture walk) when `args` (the finish call's) names another topic than the one this
+ *  obligation is for. Pure given `introduced`. */
+export function lessonCoverageAtFinish(lesson: LessonVocabulary | undefined, messages: readonly LhMessage[], args?: unknown): { total: number; covered: number; left: string[] } | null {
 	if (!lesson || lesson.items.length === 0) return null;
+	// Neon review of S1, finding 2: a lecture walk's finish of another topic never carries this topic's coverage line
+	const topic = (args as { skillId?: unknown } | null | undefined)?.skillId;
+	if (lesson.skillId !== undefined && typeof topic === "string" && topic !== lesson.skillId) return null;
 	const introduced = lesson.introduced(messages);
 	const left = lesson.items.filter((i) => !i.group.some((k) => introduced.has(k))).map((i) => i.name);
 	return { total: lesson.items.length, covered: lesson.items.length - left.length, left };

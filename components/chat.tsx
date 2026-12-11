@@ -2385,7 +2385,7 @@ export function Chat({
 														return part.state === "output-available" ? (
 															<div key={pk}>
 																<LessonFinishedLine skill={lessonSkill} lesson={isLesson} />
-																{isLesson && part.type === "tool-finish_lesson" && <LessonResultCard chatId={chatId} />}
+																{isLesson && part.type === "tool-finish_lesson" && <LessonResultCard chatId={chatId} callId={part.toolCallId} />}
 															</div>
 														) : null;
 													case "tool-assessment_save":

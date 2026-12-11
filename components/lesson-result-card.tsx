@@ -81,7 +81,7 @@ export function LessonResultView({
 	);
 }
 
-export function LessonResultCard({ chatId }: { chatId: string }) {
+export function LessonResultCard({ chatId, callId }: { chatId: string; /** The finish call the card sits under (a lecture walk has one card per topic). */ callId?: string }) {
 	const router = useRouter();
 	const [result, setResult] = useState<LessonResult | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -89,13 +89,13 @@ export function LessonResultCard({ chatId }: { chatId: string }) {
 	// The divider mounts mid-turn, before the finish is in the record: ask again when the turn settles (and when the
 	// record changes outside a turn).
 	const load = useCallback(() => {
-		fetch(`/api/chats/${encodeURIComponent(chatId)}/lesson-result`, { cache: "no-store" })
+		fetch(`/api/chats/${encodeURIComponent(chatId)}/lesson-result${callId ? `?callId=${encodeURIComponent(callId)}` : ""}`, { cache: "no-store" })
 			.then((r) => (r.ok ? (r.json() as Promise<LessonResult>) : null))
 			.then((body) => {
 				if (body) setResult(body);
 			})
 			.catch(() => {});
-	}, [chatId]);
+	}, [chatId, callId]);
 	useEffect(() => load(), [load]);
 	const hub = useNotifyHub();
 	useEffect(() => {

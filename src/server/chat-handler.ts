@@ -1010,7 +1010,7 @@ export async function handleChatInput(
 							? {}
 							: course.mode === "learn"
 							? teaching
-								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore, ...(course.depths ? { depths: course.depths } : {}), ...(course.walkSkills ? { walk: { skills: course.walkSkills } } : {}) }), ...noteTools] }
+								? { tools: [finishLessonTool({ chatId, chatStore: stores.chatStore, ...(course.depths ? { depths: course.depths } : {}), ...(course.walkSkills ? { walk: { skills: course.walkSkills }, liveMessages: () => liveAgentMessages?.() ?? [] } : {}) }), ...noteTools] }
 								: noteTools.length > 0 ? { tools: noteTools } : {}
 							: {
 									tools: [
@@ -1104,7 +1104,7 @@ export async function handleChatInput(
 						imageModel,
 						// A course lesson (owner, 2026-11-13): its skill, for the final problem and the grader's rating of it.
 						// WP5: and, when the class has vocabulary coverage, the skill's terms for the finish check.
-						...(course?.mode === "learn" && course.lessonSkill ? { lesson: { skill: course.lessonSkill, sessionModel: conversation, ...(course.openerSkills ? { openerSkills: course.openerSkills } : {}), ...(course.vocabulary ? { vocabulary: course.vocabulary } : {}), ...(course.depths ? { depth: () => course.depths!()[course.lessonSkill!.id] } : {}), ...(course.walkSkills ? { walkSkills: course.walkSkills } : {}) } } : {}),
+						...(course?.mode === "learn" && course.lessonSkill ? { lesson: { skill: course.lessonSkill, sessionModel: conversation, ...(course.openerSkills ? { openerSkills: course.openerSkills } : {}), ...(course.vocabulary ? { vocabulary: course.vocabulary } : {}), ...(course.depths ? { depth: (live: readonly LhMessage[]) => course.depths!()[course.walkActive?.(live) ?? course.lessonSkill!.id] } : {}), ...(course.walkSkills ? { walkSkills: course.walkSkills } : {}), ...(course.walkActive ? { activeTopic: course.walkActive } : {}), ...(course.walkTopics ? { walkTopics: course.walkTopics } : {}) } } : {}),
 					},
 					agentOpts,
 				)

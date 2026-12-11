@@ -153,8 +153,9 @@ export interface StudyFocusView {
 	heaviestGaps: HeavyGap[];
 	/** The class has any weights (else the page hides weight labels and says Read exams has not run). */
 	weighed: boolean;
-	/** S1 addition: the next dated test is within EXAM_MODE_DAYS but what it covers is not mapped (no skills listed and
-	 *  not "everything"), so the class stays in lectures mode; the page can say so ("map what the Midterm covers to switch
+	/** S1 addition: the next dated test is within EXAM_MODE_DAYS but what it covers is not known (no skills listed, not
+	 *  "everything", and no lecture dated up to it or covered by the class gives any: StudyFocusInput.lectureScope), so the
+	 *  class stays in lectures mode; the page can say so ("map what the Midterm covers to switch
 	 *  to heaviest gaps first"). Absent otherwise. */
 	unmappedTest?: { assessmentId: string; title: string; daysLeft: number };
 }
@@ -334,6 +335,10 @@ export interface StudyFocusInput {
 	/** The next dated assessment (core/assessments.ts nextAssessment, in the learner's time zone) and the days to it. */
 	next?: (Pick<Assessment, "id" | "title" | "skillIds" | "allSkills"> & { date: string }) | undefined;
 	daysLeft?: number;
+	/** Builder call 1 as revised (Neon review of S1): what the next test covers when it lists no skills of its own: the
+	 *  skills of the lectures dated up to it (else those the class has covered), core/lectures.ts assessmentReadiness with
+	 *  basis "lectures". Such a test triggers exam mode on that scope; absent or empty, it stays unmapped. */
+	lectureScope?: readonly string[];
 	classHasWeights: boolean;
 	/** For startFor: the class's skills in order with learned and prerequisites, and what can start now. */
 	skills: ReadonlyArray<{ id: string; learned: boolean; requires: readonly string[] }>;
@@ -341,16 +346,18 @@ export interface StudyFocusInput {
 }
 
 /** Is the class in exam mode, and on which test: the next dated test is at most EXAM_MODE_DAYS away and its scope is
- *  mapped. `unmapped` when it is near but maps nothing. Pure. */
-export function examModeOf(next: StudyFocusInput["next"], daysLeft: number | undefined): { scope: "all" | Set<string> } | { unmapped: true } | null {
+ *  known: its own (its skills, or all), else the lectures up to its date (`lectureScope`; over-teach: a test known only
+ *  through its lectures still gets exam prep). `unmapped` when it is near and neither gives a skill. Pure. */
+export function examModeOf(next: StudyFocusInput["next"], daysLeft: number | undefined, lectureScope?: readonly string[]): { scope: "all" | Set<string> } | { unmapped: true } | null {
 	if (!next || daysLeft === undefined || daysLeft < 0 || daysLeft > EXAM_MODE_DAYS) return null;
 	const scope = assessmentScope(next);
-	if (scope.kind === "unmapped") return { unmapped: true };
+	if (scope.kind === "unmapped") return lectureScope && lectureScope.length > 0 ? { scope: new Set(lectureScope) } : { unmapped: true };
 	return { scope: scope.kind === "all" ? "all" : new Set(scope.skillIds) };
 }
 
 /**
- * WHAT TO STUDY NEXT (StudyFocusView). Exam mode when the next dated test is ≤ EXAM_MODE_DAYS away and its scope is mapped;
+ * WHAT TO STUDY NEXT (StudyFocusView). Exam mode when the next dated test is ≤ EXAM_MODE_DAYS away and its scope is known
+ * (its own, else its lectures': examModeOf);
  * else lectures mode. Heaviest gaps: examined (weight > 0; no entry = the default) topics not got and not skipped, sorted
  * (exam mode: on the test first) → own weight, heaviest first → shaky before not yet → lecture order (unplaced last);
  * at most HEAVIEST_GAPS_MAX. Continue: lectures mode, the first lecture with a topic not got (walk it); exam mode, the top
@@ -358,7 +365,7 @@ export function examModeOf(next: StudyFocusInput["next"], daysLeft: number | und
  */
 export function studyFocus(input: StudyFocusInput): StudyFocusView {
 	const { progress } = input;
-	const exam = examModeOf(input.next, input.daysLeft);
+	const exam = examModeOf(input.next, input.daysLeft, input.lectureScope);
 	const inScope = (id: string) => !!exam && "scope" in exam && (exam.scope === "all" || exam.scope.has(id));
 	// every topic once, in lecture order (the earliest lecture that teaches it), then the unplaced ones
 	const seen = new Set<string>();
