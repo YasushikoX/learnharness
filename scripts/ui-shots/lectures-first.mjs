@@ -46,6 +46,8 @@ export async function captureLecturesFirst(kit) {
 		await scroll(testId(`lecture-toggle-${lectureId}`), "center");
 		await click(testId(`lecture-toggle-${lectureId}`));
 		await visible(testId(`lecture-body-${lectureId}`));
+		// the pointer off the page, so no row under it shows its hover state in the shot
+		await page.mouse.move(0, 0);
 	};
 
 	// "Study this lecture" on Lecture 3, as the page asks for it (POST from the kit: the page's own POSTs are guarded)
