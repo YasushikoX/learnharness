@@ -811,6 +811,15 @@ describe("the class page: the card and the lecture list in each state", () => {
 		assert.doesNotMatch(plain, /where-you-stand|course-gap/);
 		assert.match(plain, /data-testid="course-today-lesson-d"/, "no lectures: today's first lesson as before");
 		assert.doesNotMatch(section(base), /where-you-stand/, "nothing to stand on: no block");
+		// lectures first: with the Continue card the block is compact: the mode line steers, so no "You" line and no
+		// "Behind · N skills" verdict competing with it; the class position and the next test stay
+		const compact = renderToStaticMarkup(
+			<InteractionLayersProvider>
+				<ExamPlanSection courseId="course_1" plan={planOf()} names={names} weightOf={() => 1} nextUp={["b", "d"]} learningCount={0} readiness={null} hasWeights={false} weighing={false} canWeigh busy={false} onStart={() => {}} onChanged={() => {}} standing={behind} focusCard={<div data-testid="study-focus">Quiz 3 in 3 days: heaviest gaps first</div>} />
+			</InteractionLayersProvider>,
+		);
+		assert.match(compact, /data-testid="study-focus"[\s\S]*data-testid="standing-class"[\s\S]*data-testid="standing-next"/);
+		assert.doesNotMatch(compact, /standing-verdict|Behind ·|standing-you/);
 		const locked = section({ ...behind, start: { skillId: "a", gapId: "b", why: "assessment" } });
 		assert.match(locked, /First, for Poles[\s\S]*Laplace/);
 		// the block alone, the class line as a button to correct it
