@@ -25,6 +25,7 @@ const changes = await import("../src/server/class-changes.ts");
 const { courseStore } = await import("../src/store/courses.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { finishLessonTool } = await import("../src/agent/tools/course.ts");
+const { FINISH_LESSON_SKILL_ID_DESCRIPTION } = await import("../src/core/lecture-prompts.ts");
 const { classFactsTools } = await import("../src/agent/tools/class-facts.ts");
 const { lessonGradeHook } = await import("../src/agent/lesson-grade.ts");
 const { installPracticeGrader } = await import("../src/agent/practice-grade.ts");
@@ -114,12 +115,19 @@ describe("createCourseSession under a lecture", () => {
 		const walk = courses.createCourseSession(courseId, "learn", undefined, undefined, undefined, false, undefined, { lectureId: l5, lectureWalk: true });
 		assert.ok(walk.ok, walk.ok ? "" : walk.error);
 		assert.equal(walk.value.title, "Lecture 5: Diagonalization");
+		// integration glue: the walk's first message names the lecture, its context marker says it is a walk, and its
+		// section renders the walk (S2's text on S1's data)
+		assert.equal(walk.value.prompt, "Walk me through Lecture 5: Diagonalization: Eigenvectors, Characteristic polynomial, Diagonalize");
+		assert.match(String(chatStore.getChat(walk.value.id)!.messages[0]!.content), /The topics this lecture walk teaches, in order/);
+		assert.match(courses.courseForTurn(walk.value.id)!.section, /LECTURE WALK through Lecture 5: Diagonalization/);
 		assert.deepEqual([linkOf(walk.value.id).skillIds, linkOf(walk.value.id).lectureId, linkOf(walk.value.id).lectureWalk], [[a, b, c], l5, true], "c is locked behind a: still in");
 		// a topic's own Learn from the lecture row is filed there too
 		const one = courses.createCourseSession(courseId, "learn", b, undefined, undefined, false, undefined, { lectureId: l5 });
 		assert.ok(one.ok);
 		assert.deepEqual([linkOf(one.value.id).skillIds, linkOf(one.value.id).lectureId, linkOf(one.value.id).lectureWalk], [[b], l5, undefined]);
 		assert.equal(one.value.title, "Learn: Characteristic polynomial");
+		assert.doesNotMatch(one.value.prompt, /Walk me through/);
+		assert.match(String(chatStore.getChat(one.value.id)!.messages[0]!.content), /The skill this lesson teaches/);
 		courseStore.updateCourse(courseId, { skillFocus: { [b]: { state: "skip", updatedAt: new Date().toISOString() } } });
 		const skipped = courses.createCourseSession(courseId, "learn", undefined, undefined, undefined, false, undefined, { lectureId: l5, lectureWalk: true });
 		assert.ok(skipped.ok);
@@ -179,6 +187,8 @@ describe("a walk finishes topic by topic", () => {
 		const lecture = turn.sectionData!.grounding.lecture!;
 		assert.deepEqual([lecture.id, lecture.label, lecture.title, lecture.walk, lecture.done], [l5, "Lecture 5", "Diagonalization", true, [a]]);
 		assert.deepEqual(lecture.topics.map((x) => [x.skillId, x.status, x.tier]), [[a, "got", "light"], [b, "not_yet", "heavy"], [c, "not_yet", "light"]]);
+		// S2 renders the resume from S1's `done` (the one field): recap, then the next open topic
+		assert.match(turn.section, /RESUMED: this walk was started earlier\. Finished in it already \(1 of 3\): Eigenvectors\..*go straight on with the next unfinished topic: Characteristic polynomial/);
 		// a later finish naming an already finished topic does not count twice; the next two finish the walk
 		append(chatId, [...topicFinish("f1b", a, [a, b, c]), ...topicFinish("f2", b, [a, b, c]), ...topicFinish("f3", c, [a, b, c])]);
 		messages = chatStore.getChat(chatId)!.messages;
@@ -219,14 +229,21 @@ describe("a walk finishes topic by topic", () => {
 		assert.match((await run("x2", { skillId: "zz" })).content[0]!.text, /Refused \(topic\): "zz" is not a topic of this lecture walk\. Copy one exactly: sa \(A\), sb \(B\)\./);
 		const first = await run("x3", { skillId: "sa" });
 		assert.notEqual(first.isError, true);
-		assert.match(first.content[0]!.text, /Logged: A is finished and counts as learned \(1 of 2 topics done\)\. Next topic: B \[sb\]\./);
+		// a non-last finish: progress, the stop point, and GO ON with the next topic (no wrap-up of the lecture)
+		assert.match(first.content[0]!.text, /Logged: "A" is finished and counts as learned \(1 of 2 done\)\. The walk is NOT over: do not wrap up the lecture\./);
+		assert.match(first.content[0]!.text, /pick up at "B" next time.*then go straight on with the next topic, "B" \[sb\]/);
+		assert.doesNotMatch(first.content[0]!.text, /recap of the lecture|pose no new question/);
 		assert.deepEqual(first.details, { depths: { sa: "apply", sb: "derive" }, skillId: "sa", walkSkills: ids });
 		messages = [assistant([{ type: "toolCall", id: "x3", name: "finish_lesson", arguments: { summary: "s", skillId: "sa" } }]), result("x3", "finish_lesson", first.details)];
 		assert.match((await run("x4", { skillId: "sa" })).content[0]!.text, /Refused \(topic\): A \[sa\] is already finished in this session\. The next open topic is B \[sb\]\./);
 		const last = await run("x5", { skillId: "sb" });
-		assert.match(last.content[0]!.text, /the last open topic of the lecture, is finished .* the lecture walk is complete/);
+		// the last finish: the lecture recap, then nothing more
+		assert.match(last.content[0]!.text, /Logged: "B" is finished .* That was the walk's last topic \(2 of 2 done\): close with a short recap of the lecture.*pose no new question/);
+		assert.doesNotMatch(last.content[0]!.text, /go straight on/);
 		messages = [...messages, assistant([{ type: "toolCall", id: "x5", name: "finish_lesson", arguments: { summary: "s", skillId: "sb" } }]), result("x5", "finish_lesson", last.details)];
 		assert.match((await run("x6", { skillId: "sb" })).content[0]!.text, /Every topic of this lecture walk was already finished/);
+		// skillId's schema text is S2's one wording
+		assert.equal((tool.parameters as { properties: { skillId: { description: string } } }).properties.skillId.description, FINISH_LESSON_SKILL_ID_DESCRIPTION);
 		// a one-skill lesson's tool takes no skillId and stamps no walk
 		const plain = finishLessonTool({ chatId: "c2", chatStore: { getChat: () => ({ messages: [] }) as never } });
 		const out = (await plain.execute("p1", { summary: "s" } as never, undefined)) as { details: unknown; isError?: boolean };
@@ -310,7 +327,16 @@ describe("the course view, Next up and the course section", () => {
 		const data = courses.courseForTurn(practice.value.id)!.sectionData!;
 		assert.deepEqual(data.skills.map((s) => [s.id, s.tier, s.status]), [[d, "light", "not_yet"]]);
 		assert.equal(data.grounding.examModeDaysLeft, 9);
+		assert.equal(data.grounding.examModeTitle, "Midterm", "the test studyFocus switched on");
+		assert.match(courses.courseForTurn(practice.value.id)!.section, /EXAM MODE: Midterm is in 9 days/);
 		assert.equal(data.grounding.lecture, undefined, "not filed under a lecture");
+		// an earlier dated quiz becomes THE next test: the course view and the section name it, not the midterm
+		assess.createAssessment(courseId, { kind: "quiz", title: "Quiz 3", date: inDays(7), skillIds: [d] });
+		view = courses.courseView(courseId)!;
+		assert.deepEqual([view.studyFocus!.assessmentTitle, view.studyFocus!.daysLeft], ["Quiz 3", 7]);
+		const again = courses.courseForTurn(practice.value.id)!;
+		assert.deepEqual([again.sectionData!.grounding.examModeTitle, again.sectionData!.grounding.examModeDaysLeft], ["Quiz 3", 7]);
+		assert.match(again.section, /EXAM MODE: Quiz 3 is in 7 days/);
 	});
 
 	it("an unweighed class: no tier on the section's skills", () => {

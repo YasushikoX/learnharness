@@ -135,6 +135,7 @@ import {
 	type TopicStatus,
 	type WeightTier,
 } from "../core/lecture-progress.ts";
+import { lectureName } from "../core/lecture-prompts.ts";
 import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
 import { skillSourcesOf } from "../core/depth-prompts.ts";
 import { listMaterials, materialsBeingRead, removeMaterial, waitForMaterials } from "./materials.ts";
@@ -1830,11 +1831,11 @@ export function createCourseSession(
 	const lf = opts.lectureId !== undefined || mode === "practice" || mode === "review" ? lectureFocusOf(course, p, ctx) : undefined;
 	const lecture = opts.lectureId !== undefined ? lf?.progress.lectures.find((l) => l.lectureId === opts.lectureId) : undefined;
 	if (opts.lectureId !== undefined && !lecture) return { ok: false, status: 400, error: "That lecture is not in this class" };
-	const lectureName = lecture ? (lecture.title.startsWith(lecture.label) ? lecture.title : `${lecture.label}: ${lecture.title}`) : undefined;
+	const lectureLabel = lecture ? lectureName(lecture) : undefined;
 	const lectureTopics = new Set(lecture?.topics.map((t) => t.skillId) ?? []);
 	const notInLecture = (list: readonly string[]) => (lecture ? list.filter((id) => !lectureTopics.has(id)) : []);
-	if (lecture && skillId !== undefined && notInLecture([skillId]).length > 0) return { ok: false, status: 400, error: `${skippedNames([skillId])} is not a topic of ${lectureName}` };
-	if (lecture && chosen !== undefined && notInLecture(chosen).length > 0) return { ok: false, status: 400, error: `Not topics of ${lectureName}: ${skippedNames(notInLecture(chosen))}` };
+	if (lecture && skillId !== undefined && notInLecture([skillId]).length > 0) return { ok: false, status: 400, error: `${skippedNames([skillId])} is not a topic of ${lectureLabel}` };
+	if (lecture && chosen !== undefined && notInLecture(chosen).length > 0) return { ok: false, status: 400, error: `Not topics of ${lectureLabel}: ${skippedNames(notInLecture(chosen))}` };
 	// heavier topics first and most often in a mixed order; shaky ones lead their tier (core/lecture-progress.ts)
 	const weighted = (list: readonly string[]) => (lf ? weightedPracticeOrder(list, lf.tierOf, lf.statusOf, opts.random) : shuffled(list, opts.random));
 	let ids: string[];
@@ -1843,7 +1844,7 @@ export function createCourseSession(
 			if (opts.lectureWalk && lecture) {
 				// "Study this lecture": every topic not got yet, in lecture order; skipped ones out, locked ones in (advice only)
 				if (skillId !== undefined) return { ok: false, status: 400, error: "A lecture walk takes no skill: it walks the lecture's topics" };
-				if (lecture.topics.length === 0) return { ok: false, status: 409, error: `${lectureName} has no topics linked yet` };
+				if (lecture.topics.length === 0) return { ok: false, status: 409, error: `${lectureLabel} has no topics linked yet` };
 				ids = walkTopics(lecture);
 				if (ids.length === 0) return { ok: false, status: 409, error: `Everything in ${lecture.label} is done: practice or review it instead` };
 				break;
@@ -1940,10 +1941,10 @@ export function createCourseSession(
 		...(walk ? { lectureWalk: true } : {}),
 	};
 	// "Lecture 5: Diagonalization" for a walk; a lecture's own practice or review says which lecture
-	const title = walk && lectureName
-		? lectureName
-		: lectureName && skillId === undefined && chosen === undefined && (mode === "practice" || mode === "review")
-			? `${COURSE_MODE_LABEL[mode]}: ${lectureName}`
+	const title = walk && lectureLabel
+		? lectureLabel
+		: lectureLabel && skillId === undefined && chosen === undefined && (mode === "practice" || mode === "review")
+			? `${COURSE_MODE_LABEL[mode]}: ${lectureLabel}`
 			: courseSessionTitle(mode, course.title, skills, retest);
 	// Learn and the placement test are conversation sessions (the teacher;
 	// the placement tester); practice and review are practice sessions.
@@ -1965,11 +1966,12 @@ export function createCourseSession(
 			chains,
 			// the card keeps the resolved conditions themselves (not where each field came from)
 			...(conditions ? { conditions: (({ fieldSources: _sources, ...card }) => card)(conditions) } : {}),
+			...(walk ? { walk: true } : {}),
 		}),
 	]);
 	// a course's activity order follows its sessions
 	stores.courseStore.updateCourse(courseId, {});
-	return { ok: true, value: { id: chat.id, title: chat.title, prompt: courseFirstMessage(mode, course.title, skills, courseLanguage(course), retest) } };
+	return { ok: true, value: { id: chat.id, title: chat.title, prompt: courseFirstMessage(mode, course.title, skills, courseLanguage(course), retest, walk ? lectureLabel : undefined) } };
 }
 
 /** An Ask conversation on the course (2026-11-25, agent/ask-agent.ts): an ordinary chat linked to the course with no
@@ -2114,6 +2116,8 @@ export function courseForTurn(
 		...(target ? { target: target.title } : {}),
 		...(sessionLecture ? { lecture: sessionLecture } : {}),
 		...(lf?.focus.mode === "exam" && lf.focus.daysLeft !== undefined ? { examModeDaysLeft: lf.focus.daysLeft } : {}),
+		// the same next dated test studyFocus switched on (its title, not the session's target)
+		...(lf?.focus.mode === "exam" && lf.focus.daysLeft !== undefined && lf.focus.assessmentTitle ? { examModeTitle: lf.focus.assessmentTitle } : {}),
 	};
 	// CR1 review fix 9: a check's cross-class wording only when the skill comes from another class
 	const otherClass = link.mode === "check" && course ? new Set(partitionOf(course, ctx).contextCheck) : undefined;

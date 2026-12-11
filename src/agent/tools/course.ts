@@ -21,6 +21,7 @@ import type { Depth } from "../../core/depth.ts";
 import { explainInputBase, explainInputProblems, quizInputBase, quizInputProblems } from "../../core/question-core.ts";
 import type { PlacementProgress } from "../../core/placement-frontier.ts";
 import { figureInputProblems } from "../../core/figures/index.ts";
+import { FINISH_LESSON_SKILL_ID_DESCRIPTION, walkTopicFinishedText } from "../../core/lecture-prompts.ts";
 import { invalidInputResult, questionResult, serverExecute } from "../tool-execute.ts";
 import { verifyQuestion } from "../question-verify.ts";
 
@@ -45,11 +46,7 @@ const finishLessonInput = Type.Object({
 		),
 	),
 	// Lectures first (2026-12-11, stream S1 logic; S2 owns this wording): a lecture walk finishes topic by topic.
-	skillId: Type.Optional(
-		Type.String({
-			description: "Only in a lecture walk (the session has several skills): the id of the ONE topic this finish is for, copied exactly from the course section. Required there; leave it out in a one-skill lesson.",
-		}),
-	),
+	skillId: Type.Optional(Type.String({ description: FINISH_LESSON_SKILL_ID_DESCRIPTION })),
 });
 
 /** The walk's topics, for finish_lesson (lectures first, 2026-12-11). */
@@ -111,12 +108,8 @@ export function finishLessonTool(ctx: {
 			const id = skillId as string;
 			const left = open.filter((x) => x !== id);
 			return serverExecute(FINISH_LESSON_TOOL, finishLessonInput, () => {
-				const text =
-					left.length === 0
-						? `Logged: ${nameOf(id)}, the last open topic of the lecture, is finished and counts as learned; the lecture walk is complete. ` +
-							"Wrap up with a short recap of the lecture and which topics to practice (the heavy ones first), and pose no new question."
-						: `Logged: ${nameOf(id)} is finished and counts as learned (${ids.length - left.length} of ${ids.length} topics done). Next topic: ${nameOf(left[0]!)} [${left[0]}]. ` +
-							"Give a one-line progress tick, then go on to it, or offer a natural stop point: the learner can pick up there next time.";
+				const next = left[0];
+				const text = walkTopicFinishedText(nameOf(id), ids.length - left.length, ids.length, next !== undefined ? nameOf(next) : undefined, next);
 				const depths = ctx.depths?.();
 				return { text, details: { ...(depths && Object.keys(depths).length > 0 ? { depths: { ...depths } } : {}), skillId: id, walkSkills: ids } };
 			})(toolCallId, input, signal);
