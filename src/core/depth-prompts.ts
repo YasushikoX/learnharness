@@ -252,6 +252,34 @@ export function lessonGroundingLines(skill: GroundedSkill | undefined, condition
 	return lines;
 }
 
+/** The depth, format and sources blocks of a lecture WALK (lectures first, 2026-12-11): a Learn session that teaches
+ *  several skills one after another. Each topic is taught at its OWN depth by that depth's lesson rule, and its final
+ *  problem asks at that depth; the format and conditions are the session's. */
+export function walkGroundingLines(skills: readonly GroundedSkill[], conditions?: ExamConditions, target?: string): string[] {
+	if (skills.length === 0) return [];
+	const lines: string[] = [];
+	const withDepth = skills.filter((s) => s.depth);
+	if (withDepth.length > 0) {
+		const used = [...new Set(withDepth.map((s) => s.depth!.depth))];
+		lines.push(
+			`REQUIRED DEPTH per topic (${DEPTH_SCALE}): teach each topic to its own depth, and make its final problem ask at that depth.`,
+			...withDepth.map((s) => `- [${s.id}] ${s.name}: ${depthTag(s.depth!)}`),
+			"At each depth:",
+			...used.map((d) => `- ${LESSON_DEPTH_RULES[d]}`),
+			withDepth.some((s) => s.depth!.source === "estimated") ? `Some of these depths are estimates. ${LEAN_DEEPER}` : LEAN_DEEPER,
+			PRECEDENCE,
+			"",
+		);
+	}
+	lines.push(...conditionsBlock("learn", conditions, target), "");
+	if (skills.some((s) => s.sources)) {
+		lines.push("SOURCES: where the class's files teach each topic.", ...skills.map((s) => `- [${s.id}] ${s.name}: ${sourcesText(s.sources)}`), READ_RULE);
+	} else {
+		lines.push(READ_RULE_NONE);
+	}
+	return lines;
+}
+
 /** The depth, format and sources blocks of a practice-kind session (practice, review, context check). */
 export function practiceGroundingLines(skills: readonly GroundedSkill[], conditions?: ExamConditions, target?: string): string[] {
 	const lines: string[] = [];

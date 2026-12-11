@@ -82,7 +82,9 @@ export function finishLessonTool(ctx: {
 			"Log this course lesson as FINISHED: its skill becomes learned, which unlocks the course skills that build on it. " +
 			"Call it only after the learner has answered the lesson's final problem (`explain` with type \"final\"); before that it is refused. " +
 			"A separate grader then rates the final problem: if it was not solved, this call comes back NOT FINISHED and you teach the gap and pose a new final problem. " +
-			"After a finish that went through, wrap up in a few sentences and pose no new question.",
+			"After a finish that went through, wrap up in a few sentences and pose no new question. " +
+			"In a LECTURE WALK (the course section says so; it teaches several topics), call it once per topic, each time with `skillId` set to the topic just finished and only after that topic's own final problem: " +
+			"it makes that one topic learned, and after it you go on with the next topic instead of wrapping up (the course section says how).",
 		parameters: finishLessonInput,
 		execute: async (toolCallId, input, signal) => {
 			const walk = ctx.walk && ctx.walk.skills.length > 1 ? ctx.walk : undefined;

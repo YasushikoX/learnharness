@@ -15,9 +15,10 @@ import type { TopicStatus, WeightTier } from "./lecture-progress.ts";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CourseMode } from "./contracts/course.ts";
 import type { ExamConditions, ResolvedDepth } from "./depth.ts";
-import { lessonGroundingLines, practiceGroundingLines, type SkillSources } from "./depth-prompts.ts";
+import { lessonGroundingLines, practiceGroundingLines, walkGroundingLines, type SkillSources } from "./depth-prompts.ts";
 import type { SkillWeightValue } from "./exam-plan.ts";
 import type { LessonLanguage } from "./language.ts";
+import { examModeBlock, lectureBlock, tierTag, walkLessonLines, weightBlock } from "./lecture-prompts.ts";
 import { newGraphContextMessage, newMessageId, type GraphContextPick, type LhMarkerMessage, type LhMessage } from "./native-messages.ts";
 
 // ─── finishing a course session (owner, 2026-10-25) ──────────────────────────
@@ -309,6 +310,9 @@ export interface CourseSectionGrounding {
 	lecture?: SessionLecture;
 	/** Lectures first: the class is in exam mode (core/lecture-progress.ts EXAM_MODE_DAYS): days left to that test. */
 	examModeDaysLeft?: number;
+	/** Lectures first (S2 addition): the name of that test ("Midterm"), when known. Absent: the section names `target`,
+	 *  else "the next test". */
+	examModeTitle?: string;
 }
 
 export const COURSE_MODE_LABEL: Record<CourseMode, string> = {
@@ -359,12 +363,14 @@ export function newCourseContextMessage(opts: {
 	chains: readonly string[];
 	/** Class redesign phase 1: the target's conditions, carried on the card's details (no marker text). */
 	conditions?: ExamConditions;
+	/** Lectures first: a whole-lecture walk (a Learn session with several topics). */
+	walk?: boolean;
 }): LhMarkerMessage {
 	const marker = newGraphContextMessage(opts.propositions, opts.chains);
 	const lines = [
 		`[Session context] — this session belongs to the course "${opts.courseTitle}" (${COURSE_MODE_LABEL[opts.mode]}).`,
 		"",
-		opts.mode === "learn" ? "The skill this lesson teaches (id — name: statement · state):" : opts.mode === "practice" && opts.skills.length > 1 ? "The session's skills, in a mixed order (id — name: statement · state):" : "The session's skills, prerequisites first (id — name: statement · state):",
+		opts.mode === "learn" && opts.walk ? "The topics this lecture walk teaches, in order (id — name: statement · state):" : opts.mode === "learn" ? "The skill this lesson teaches (id — name: statement · state):" : opts.mode === "practice" && opts.skills.length > 1 ? "The session's skills, in a mixed order (id — name: statement · state):" : "The session's skills, prerequisites first (id — name: statement · state):",
 		...opts.skills.map((s) => {
 			const weightTag = opts.mode === "placement" && s.priority !== undefined ? (s.priority === 0 ? " · w=0 (not examined)" : ` · w=${s.priority}`) : "";
 			const reqTag = opts.mode === "placement" && s.requires && s.requires.length > 0 ? ` · requires: ${s.requires.join(", ")}` : "";
@@ -419,9 +425,15 @@ export function courseFirstMessage(
 	skills: readonly { name: string; statement: string; fromOtherClass?: boolean }[],
 	language: LessonLanguage = "en",
 	retest = false,
+	/** Lectures first: a whole-lecture walk's lecture ("Lecture 5: Diagonalization"; core/lecture-prompts.ts lectureName). */
+	walkLecture?: string,
 ): string {
 	// CR1 review fix 9: a check's "I know this from another course" only when it does
 	const elsewhere = skills[0]?.fromOtherClass === true;
+	if (mode === "learn" && walkLecture?.trim()) {
+		const names = skills.map((s) => s.name).join(", ");
+		return language === "nb" ? `Jeg vil gå gjennom ${walkLecture.trim()}${names ? `: ${names}` : ""}` : `Walk me through ${walkLecture.trim()}${names ? `: ${names}` : ""}`;
+	}
 	if (retest && mode === "placement") return language === "nb" ? `Ny nivåtest for ${courseTitle}: bare det jeg ikke har lært eller må repetere` : `Retest for ${courseTitle}: only what I have not learned or need to review`;
 	if (language === "nb") {
 		switch (mode) {
@@ -513,18 +525,35 @@ export function coursePromptSection(
 	if (mode === "ask") {
 		// Ask (2026-11-25): its doctrine is the editable prompts/ask/ fragments; the section only names the class.
 		body.push(`This conversation belongs to the course "${courseTitle}". It is an Ask conversation: the learner's own questions about the class. Nothing here counts toward their progress.`);
+	} else if (mode === "learn" && grounding.lecture?.walk && skills.length > 0) {
+		// Lectures first (2026-12-11): "Study this lecture" walks the lecture's topics, each its own lesson and finish
+		body.push(
+			...walkLessonLines(courseTitle, skills, grounding.lecture),
+			"",
+			...weightBlock("learn", skills, true),
+			"",
+			...examModeBlock("learn", grounding),
+			"",
+			...walkGroundingLines(skills, grounding.conditions, grounding.target),
+		);
 	} else if (mode === "learn") {
 		const skill = skills[0];
 		body.push(
 			`This lesson belongs to the course "${courseTitle}". Its goal is ONE skill from the course's skill map — the learner is done when they can do what its statement says:`,
-			skill ? `  ${skill.name}: ${skill.statement}` : "",
+			skill ? `  ${skill.name}: ${skill.statement}${tierTag(skill.tier)}` : "",
 			"Any source material below is the course's curriculum: use its definitions, notation and terminology, and cite it — but this lesson's TARGET and SCOPE is this one skill, not the whole material.",
 			"The session context lists the skill's prerequisites and their state, and the propositions from the learner's graph it rests on — probe from there.",
+			"",
+			...lectureBlock("learn", grounding.lecture),
 			"",
 			`OPENER: when the context lists prerequisite skills the learner has already learned, open the teaching (after the plan is approved, before the first step) with one or two SHORT questions on them, each posed with \`explain\` and type "recall" and \`skill\` set to that skill's id: a fresh case, written by the learner, no hint. They are retrieval practice on earlier skills, and a separate grader rates them when the lesson finishes, so a good answer strengthens that skill's memory and a miss brings its review forward. React to the answer briefly (what was right, the one thing missed) and go on; never turn an opener into a lesson. When the context lists no learned prerequisite, there is no opener.`,
 			`FINISHING: a lesson ends with ONE final problem, posed with \`explain\` and type "final". Pose it when the plan is taught, or at once when the learner asks to finish. It is a fresh case ${skill?.depth ? "at the skill's REQUIRED DEPTH (below) and in the exam's format, at the level the class's exams ask" : "that takes the whole skill as its statement says, at the level the course's past exams ask when the sources hold any"}. It is unaided: give no hint, no method reminder and no partial answer in its lead, and none while it is open. Its statement may print what the past exams print for that kind of problem: reference formulas and the problem's own givens. It never prints a partial result, a method choice or a hint. Pace never removes it, but a faster pace makes it smaller.`,
 			`After the answer, say what was right and wrong, then call \`${FINISH_LESSON_TOOL}\`. A separate grader rates the final problem. If it was not solved (or the learner did not know), the lesson is not finished: teach the gap, then pose a NEW final problem on a different case (never the one you just explained). Never pose a question after a finish that went through.`,
 			"A finish that goes through logs the lesson and makes the skill learned at the grader's rating, which unlocks the skills that build on it; spaced practice and review make it known later.",
+			"",
+			...weightBlock("learn", skill ? [skill] : []),
+			"",
+			...examModeBlock("learn", grounding),
 			"",
 			...lessonGroundingLines(skill, grounding.conditions, grounding.target),
 		);
@@ -551,7 +580,7 @@ export function coursePromptSection(
 			`- **Checkpoint (\`ask_user_question\`):** ask ONCE either at about ${targetCount} questions with weighted skills still remaining, OR as soon as all examined (\`w≥1\`) skills are covered and only \`w=0\` skills remain — state the exact remaining weighted and \`w=0\` counts from the live status. Continue → keep testing; Finish now → summarize the untested skills plainly as not tested, then call \`${FINISH_SESSION_TOOL}\`.`,
 		);
 	} else {
-		body.push(`This practice session belongs to the course "${courseTitle}".`, "", TAGGING_LAW, "");
+		body.push(`This practice session belongs to the course "${courseTitle}".`, "", ...lectureBlock(mode, grounding.lecture), "", TAGGING_LAW, "");
 		if (mode === "practice") {
 			body.push(`Work through the session's skills in the order listed (it is mixed on purpose, so that skills are practiced between one another): give each skill at least one problem before returning to any. When the arc is complete — or the learner says they are done — close in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`);
 		} else if (mode === "check") {
@@ -574,12 +603,13 @@ export function coursePromptSection(
 			);
 		} else {
 			body.push(
-				"This is a REVIEW session: the skills below were chosen because they need work (the weakest, one not practiced for a long time) and the first is one the learner is strong on, to start warm. Together they ARE the session; do not add skills or extra problems.",
+				"This is a REVIEW session: the skills below were chosen because they need work (the weakest, one not practiced for a long time) and the first is one the learner is strong on, to start warm. Together they ARE the session; do not add skills or extra problems" +
+						(skills.some((s) => s.tier === "heavy") ? " (the one exception: the re-check a heavy skill gets under EXAM WEIGHT)." : "."),
 				"Test every listed skill in the order listed with a fresh problem, a new surface and never a repeat. At difficulty Short that is one problem per skill; at a higher difficulty group the skills, in order, into problems of the size the difficulty section sets.",
 				`When every skill has been tested (and at most one retest after a taught problem), wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`,
 			);
 		}
-		body.push("", ...practiceGroundingLines(skills, grounding.conditions, grounding.target));
+		body.push("", ...weightBlock(mode, skills), "", ...examModeBlock(mode, grounding), "", ...practiceGroundingLines(skills, grounding.conditions, grounding.target));
 	}
 	if (mode === "practice" || mode === "review") body.push(...missedBlock(missed), ...recentSolvedBlock(recentSolved));
 	if (vocabulary && mode !== "ask") body.push("", vocabulary);
