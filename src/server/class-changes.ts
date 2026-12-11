@@ -449,7 +449,15 @@ export function classFactsPort(chatId: string): ClassFactsPort | null {
 				.filter((a): a is Assessment & { date: string } => isUpcoming(a, Date.now(), tz))
 				.slice(0, 3)
 				.map((a) => assessmentReadiness(a, standing.lectures, covered, (id) => learned.has(id), order));
-			return { standing, upcoming, names, ...(lectureLinksStale(c) ? { linksStale: true } : {}) };
+			return {
+				standing,
+				upcoming,
+				names,
+				...(lectureLinksStale(c) ? { linksStale: true } : {}),
+				// lectures first (2026-12-11): per-lecture progress and what to study next, from the same read
+				...(view?.lecturesProgress ? { lecturesProgress: view.lecturesProgress } : {}),
+				...(view?.studyFocus ? { studyFocus: view.studyFocus } : {}),
+			};
 		},
 		// review 1, finding 13
 		retractSelfReport: (skillIds) => {
