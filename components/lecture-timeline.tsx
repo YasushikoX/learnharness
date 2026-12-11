@@ -8,6 +8,7 @@ import { ShortList, shortRows } from "@/components/ui/short-list";
 import { ErrorNotice } from "@/components/ui/error-notice";
 import { COURSE_MODE_LABEL, DEPTH_LABELS, dayLabel, type CourseMode, type CourseView, type Pace } from "@/src/core";
 import type { HeavyGap, LectureProgress, LectureSessionRef, LecturesProgressView, StudyFocusView, TopicProgress, TopicStatus, WeightTier } from "@/src/core";
+import { continueText, lectureDisplayName, resumableWalkOf, sessionsOfGroup } from "@/src/core";
 import { HEAD_COUNT, PAGE_HEAD } from "@/components/section-heads";
 import { SHORT_QUESTION } from "@/components/course-modes";
 import { WeightChip } from "@/components/weight-chip";
@@ -46,6 +47,37 @@ export interface StartOptions {
 	skillIds?: string[];
 	lectureId?: string;
 	lectureWalk?: boolean;
+	/** Where the start was asked for (Astra review, finding 10): its failure shows there. Not sent to the server. */
+	from?: StartOrigin;
+}
+
+/** The page sections a lecture-first start can come from; each shows its own start error. */
+export type StartOrigin = "focus" | "gaps" | "timeline";
+
+/** The lecture each topic is mapped to: the earliest lecture that teaches it (Astra review, finding 2: a topic's start
+ *  from ANY row of the page is filed there). Pure. */
+export function topicLectures(view: Pick<LecturesProgressView, "lectures"> | undefined): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const l of view?.lectures ?? []) for (const t of l.topics) if (!out.has(t.skillId)) out.set(t.skillId, l.lectureId);
+	return out;
+}
+
+/** The section's own start error (Astra review, finding 10): `startError` names the section it came from (a bare
+ *  string: the timeline). A page without the timeline (no lectures) shows a timeline-origin error at the gaps. Pure. */
+export function startErrorFor(startError: string | { from?: StartOrigin; message: string } | null | undefined, section: StartOrigin, hasTimeline = true): string | null {
+	if (startError == null) return null;
+	const from = typeof startError === "string" ? "timeline" : (startError.from ?? "timeline");
+	const message = typeof startError === "string" ? startError : startError.message;
+	if (from === section) return message;
+	if (section === "gaps" && from === "timeline" && !hasTimeline) return message;
+	return null;
+}
+
+/** Answers that race (Astra review, finding 11): `begin()` takes a ticket, `isLatest(ticket)` says whether no later
+ *  request has begun since, so an older, slower answer is dropped. */
+export function latestOnly(): { begin: () => number; isLatest: (ticket: number) => boolean } {
+	let last = 0;
+	return { begin: () => ++last, isLatest: (ticket) => ticket === last };
 }
 
 /** The POST /api/courses/:id/sessions body for a start from a lecture: `lectureId` and `lectureWalk` are the contract's
@@ -61,9 +93,11 @@ export function lectureSessionBody(mode: CourseMode, opts: StartOptions, pace?: 
 	};
 }
 
-/** The "got/total" figure of a lecture row: "3/5 topics"; a lecture with no placed topics says so. Pure. */
+/** The figure of a lecture row, in its unit of meaning (Astra review, product): "0/2 got · 1 shaky" (shaky only when
+ *  there is one); a lecture with no placed topics says so. Pure. */
 export function countsLabel(counts: LectureProgress["counts"]): string {
-	return counts.total === 0 ? "No topics yet" : `${counts.got}/${counts.total} topics`;
+	if (counts.total === 0) return "No topics yet";
+	return `${counts.got}/${counts.total} got${counts.shaky > 0 ? ` · ${counts.shaky} shaky` : ""}`;
 }
 
 /** The breakdown behind it, for the opened lecture and the figure's tooltip: "3 got · 1 shaky · 1 not yet". Pure. */
@@ -73,12 +107,7 @@ export function countsBreakdown(counts: LectureProgress["counts"]): string {
 
 /** A lecture's name for rows and buttons: "Lecture 5: Diagonalization". The stored title often already starts with the
  *  label ("Lecture 5: …"); it is then not repeated. Pure. */
-export function lectureName(l: Pick<LectureProgress, "label" | "title">): string {
-	const title = l.title.trim();
-	if (!title) return l.label;
-	if (!l.label || title.toLowerCase().startsWith(l.label.toLowerCase()) || /^(lecture|l|week)\s*\d/i.test(title)) return title;
-	return `${l.label}: ${title}`;
-}
+export const lectureName = lectureDisplayName;
 
 export const STATUS_LABELS: Record<TopicStatus, string> = { got: "Got it", shaky: "Shaky", not_yet: "Not yet" };
 
@@ -103,30 +132,46 @@ export function practiceState(l: LectureProgress, skipped: ReadonlySet<string> =
 }
 
 /** The walk the learner can pick up again: the newest one on this lecture that is not finished. Pure. */
-export function resumableWalk(l: Pick<LectureProgress, "sessions">): LectureSessionRef | undefined {
-	return l.sessions.find((s) => s.walk && !s.finished);
+export function resumableWalk(sessions: readonly LectureSessionRef[] | undefined): LectureSessionRef | undefined {
+	return resumableWalkOf(sessions);
+}
+
+/** A course view session row as a lecture's session reference. Pure. */
+export function sessionRef(s: CourseView["sessions"][number]): LectureSessionRef {
+	return { id: s.id, title: s.title, mode: s.mode, updatedAt: s.updatedAt, ...(s.finished !== undefined ? { finished: s.finished } : {}), ...(s.lectureWalk ? { walk: true } : {}), skillIds: s.skillIds ?? [] };
+}
+
+/** The sessions of a lecture (or of "Other") from the payload: its own rows, else its ids resolved against the course
+ *  view's flat `sessions` (Astra review, finding 12). Pure. */
+export function groupSessions(group: { sessions?: readonly LectureSessionRef[]; sessionIds?: readonly string[] }, rows: ReadonlyMap<string, CourseView["sessions"][number]>): LectureSessionRef[] {
+	return sessionsOfGroup(group, rows, sessionRef);
 }
 
 function daysPhrase(days: number): string {
 	return days > 1 ? `in ${days} days` : days === 1 ? "tomorrow" : "today";
 }
 
-/** The page's small mode line. Pure. */
-export function modeLine(focus: Pick<StudyFocusView, "mode" | "assessmentTitle" | "daysLeft">): string {
-	if (focus.mode === "exam" && focus.assessmentTitle && focus.daysLeft !== undefined) return `${focus.assessmentTitle} ${daysPhrase(focus.daysLeft)}: heaviest gaps first`;
+/** The page's small mode line (Astra review, finding 9: "heaviest" only with exam weights; an imminent test whose scope
+ *  is not mapped is named beside the lecture order, with why). Pure. */
+export function modeLine(focus: Pick<StudyFocusView, "mode" | "assessmentTitle" | "daysLeft" | "weighed" | "unmappedTest">): string {
+	if (focus.mode === "exam" && focus.assessmentTitle && focus.daysLeft !== undefined) return `${focus.assessmentTitle} ${daysPhrase(focus.daysLeft)}: ${focus.weighed ? "heaviest gaps first" : "topics on it first"}`;
+	const u = focus.unmappedTest;
+	if (u) return `Following the lectures · ${u.title} ${daysPhrase(u.daysLeft)}, but what it covers is not mapped yet`;
 	return "Following the lectures";
 }
 
-/** The Continue action's words, and the tier of the topic it names (exam mode). null: nothing to continue. Pure. */
+/** The Continue action's words (the server's own, studyFocus.continue.text: "Resume Lecture 3: …", "Practice
+ *  Glycolysis"), and the tier of the topic it names. null: nothing to continue. Pure. */
 export function continueTitle(focus: StudyFocusView, lectures: readonly LectureProgress[] = []): { text: string; tier?: WeightTier } | null {
 	const c = focus.continue;
 	if (!c) return null;
 	if (c.kind === "lecture") {
+		if (c.text) return { text: c.text };
 		const l = lectures.find((x) => x.lectureId === c.lectureId);
-		return { text: `Continue ${l ? lectureName(l) : c.label}` };
+		return { text: continueText(c.action ?? "study", l ? lectureName(l) : c.label) };
 	}
-	const tier = focus.heaviestGaps.find((g) => g.skillId === c.skillId)?.tier;
-	return { text: focus.mode === "exam" ? `Work on ${c.name}` : `Learn ${c.name}`, ...(tier ? { tier } : {}) };
+	const tier = c.tier ?? focus.heaviestGaps.find((g) => g.skillId === c.skillId)?.tier;
+	return { text: c.text ?? continueText(c.action ?? "learn", c.name), ...(tier && tier !== "unweighed" ? { tier } : {}) };
 }
 
 /** The lecture row open on arrival: where the class is, else the one Continue names, else the first not finished. Pure. */
@@ -286,40 +331,54 @@ export interface TimelineActions {
 }
 
 /** The timeline's and the Continue action's starts, as the request options the page posts (lectureSessionBody): ONE
- *  place that maps each button to the server's fields. `continue` takes studyFocus.continue. Pure. */
-export function lectureStarts(start: (mode: CourseMode, opts: StartOptions) => void, busy: boolean): TimelineActions & { continue: (c: StudyFocusView["continue"]) => void } {
+ *  place that maps each button to the server's fields. `continue` takes studyFocus.continue and does what its words say:
+ *  "Resume …" opens the walk's own chat (`openChat`; never a second walk), "Study …" starts the walk, "Practice X"
+ *  practises the topic, "Learn / Relearn X" learns it. `from`: the section the buttons sit in (its errors show there).
+ *  Pure. */
+export function lectureStarts(
+	start: (mode: CourseMode, opts: StartOptions) => void,
+	busy: boolean,
+	opts: { from?: StartOrigin; openChat?: (chatId: string) => void } = {},
+): TimelineActions & { continue: (c: StudyFocusView["continue"]) => void } {
+	const from = opts.from ? { from: opts.from } : {};
 	return {
 		busy,
-		topic: (mode, skillId, lectureId) => start(mode, { skillId, ...(lectureId ? { lectureId } : {}) }),
-		studyLecture: (lectureId) => start("learn", { lectureId, lectureWalk: true }),
-		practiceLecture: (lectureId) => start("practice", { lectureId }),
+		topic: (mode, skillId, lectureId) => start(mode, { skillId, ...(lectureId ? { lectureId } : {}), ...from }),
+		studyLecture: (lectureId) => start("learn", { lectureId, lectureWalk: true, ...from }),
+		practiceLecture: (lectureId) => start("practice", { lectureId, ...from }),
 		continue: (c) => {
 			if (!c) return;
-			if (c.kind === "lecture") start("learn", { lectureId: c.lectureId, lectureWalk: true });
-			else start("learn", { skillId: c.skillId, ...(c.lectureId ? { lectureId: c.lectureId } : {}) });
+			if (c.kind === "lecture") {
+				if (c.action === "resume" && c.chatId && opts.openChat) opts.openChat(c.chatId);
+				else start("learn", { lectureId: c.lectureId, lectureWalk: true, ...from });
+				return;
+			}
+			start(c.action === "practice" ? "practice" : "learn", { skillId: c.skillId, ...(c.lectureId ? { lectureId: c.lectureId } : {}), ...from });
 		},
 	};
 }
 
 const SUB_HEAD = "pb-1 pt-3 text-meta font-medium text-muted-foreground";
 
-function LectureBody({ l, courseId, skipped, actions }: { l: LectureProgress; courseId: string; skipped: ReadonlySet<string>; actions: TimelineActions }) {
+function LectureBody({ l, sessions, courseId, skipped, actions }: { l: LectureProgress; sessions: readonly LectureSessionRef[]; courseId: string; skipped: ReadonlySet<string>; actions: TimelineActions }) {
 	const walk = walkState(l, skipped);
 	const practice = practiceState(l, skipped);
-	const resume = resumableWalk(l);
+	// one walk action (manager note 1, Astra finding 1): an unfinished walk is resumed in its own chat; Study is not offered
+	const resume = resumableWalk(sessions);
 	// the reason a button is disabled is visible text, not a tooltip (SPEC §9); a lecture without topics needs one sentence
-	const reason = l.topics.length === 0 ? walk.reason : [!walk.enabled ? walk.reason : "", !practice.enabled ? practice.reason : ""].filter(Boolean).join(" ");
+	const reason = l.topics.length === 0 ? walk.reason : [!walk.enabled && !resume ? walk.reason : "", !practice.enabled ? practice.reason : ""].filter(Boolean).join(" ");
 	return (
 		<div id={`lecture-body-${l.lectureId}`} className="space-y-1 border-t border-border px-3 pb-3 pt-3" data-testid={`lecture-body-${l.lectureId}`}>
 			<div className="flex flex-wrap items-center gap-2">
-				{resume && (
+				{resume ? (
 					<Link href={`/chat/${resume.id}`} className={cn(SMALL, "lh-touch")} data-testid={`lecture-resume-${l.lectureId}`}>
 						Resume the walk
 					</Link>
+				) : (
+					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !walk.enabled} data-testid={`lecture-study-${l.lectureId}`} onClick={() => actions.studyLecture(l.lectureId)}>
+						Study this lecture
+					</button>
 				)}
-				<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !walk.enabled} data-testid={`lecture-study-${l.lectureId}`} onClick={() => actions.studyLecture(l.lectureId)}>
-					Study this lecture
-				</button>
 				<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy || !practice.enabled} data-testid={`lecture-practice-all-${l.lectureId}`} onClick={() => actions.practiceLecture(l.lectureId)}>
 					Practice this lecture
 				</button>
@@ -340,10 +399,10 @@ function LectureBody({ l, courseId, skipped, actions }: { l: LectureProgress; co
 					{l.topicsText ? `${l.topicsText}. ` : ""}No skills are placed in this lecture yet.
 				</p>
 			)}
-			{l.sessions.length > 0 && (
+			{sessions.length > 0 && (
 				<>
 					<div className={SUB_HEAD}>Sessions</div>
-					<SessionList sessions={l.sessions} storageKey={`${courseId}:sessions:${l.lectureId}`} testid={`lecture-sessions-${l.lectureId}`} />
+					<SessionList sessions={sessions} storageKey={`${courseId}:sessions:${l.lectureId}`} testid={`lecture-sessions-${l.lectureId}`} />
 				</>
 			)}
 		</div>
@@ -367,7 +426,7 @@ function RowHead({ open, onToggle, controls, testid, children }: { open: boolean
 	);
 }
 
-function LectureRow({ l, open, onToggle, courseId, skipped, actions }: { l: LectureProgress; open: boolean; onToggle: () => void; courseId: string; skipped: ReadonlySet<string>; actions: TimelineActions }) {
+function LectureRow({ l, sessions, open, onToggle, courseId, skipped, actions }: { l: LectureProgress; sessions: readonly LectureSessionRef[]; open: boolean; onToggle: () => void; courseId: string; skipped: ReadonlySet<string>; actions: TimelineActions }) {
 	const done = l.counts.total > 0 && l.counts.got === l.counts.total;
 	return (
 		<div data-testid={`lecture-${l.lectureId}`} data-open={open ? "true" : "false"} data-here={l.classAt ? "true" : undefined}>
@@ -377,14 +436,14 @@ function LectureRow({ l, open, onToggle, courseId, skipped, actions }: { l: Lect
 					{lectureName(l)}
 				</span>
 				<span className="hidden w-28 shrink-0 text-right text-meta tabular-nums text-muted-foreground @2xl:block">{l.date ? dayLabel(l.date) : ""}</span>
-				<span className={cn("w-24 shrink-0 text-right text-meta tabular-nums", done ? "text-foreground" : "text-muted-foreground")} title={countsBreakdown(l.counts)} data-testid={`lecture-counts-${l.lectureId}`}>
+				<span className={cn("w-32 shrink-0 text-right text-meta tabular-nums", done ? "text-foreground" : "text-muted-foreground")} title={countsBreakdown(l.counts)} data-testid={`lecture-counts-${l.lectureId}`}>
 					{countsLabel(l.counts)}
 				</span>
 				<span className="flex w-28 shrink-0 justify-end">
 					<WeightChip tier={l.tier} testid={`lecture-tier-${l.lectureId}`} />
 				</span>
 			</RowHead>
-			{open && <LectureBody l={l} courseId={courseId} skipped={skipped} actions={actions} />}
+			{open && <LectureBody l={l} sessions={sessions} courseId={courseId} skipped={skipped} actions={actions} />}
 		</div>
 	);
 }
@@ -411,7 +470,25 @@ function OtherRow({ id, title, count, open, onToggle, children }: { id: string; 
  * The Lectures timeline, the class page's main list. `skipped`: skills the learner left out of the class (they stay listed,
  * marked, with no Learn or Practice).
  */
-export function LectureTimeline({ courseId, view, focus, skipped, actions, error }: { courseId: string; view: LecturesProgressView; focus?: StudyFocusView; skipped: ReadonlySet<string>; actions: TimelineActions; error?: string | null }) {
+export function LectureTimeline({
+	courseId,
+	view,
+	focus,
+	skipped,
+	actions,
+	error,
+	sessions = [],
+}: {
+	courseId: string;
+	view: LecturesProgressView;
+	focus?: StudyFocusView;
+	skipped: ReadonlySet<string>;
+	actions: TimelineActions;
+	error?: string | null;
+	/** The course view's flat session rows: what each lecture's `sessionIds` name (Astra review, finding 12). */
+	sessions?: CourseView["sessions"];
+}) {
+	const rows = new Map(sessions.map((r) => [r.id, r]));
 	const current = defaultOpenLecture(view, focus);
 	const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(current ? [current] : []));
 	const toggle = (id: string) =>
@@ -423,6 +500,7 @@ export function LectureTimeline({ courseId, view, focus, skipped, actions, error
 		});
 	const { items, preview } = timelineRows(view.lectures, view.lectures.find((l) => l.classAt)?.lectureId ?? current, open);
 	const other = view.other;
+	const otherSessions = groupSessions(other, rows);
 	return (
 		<section data-testid="course-lectures" className="min-w-0">
 			<h2 className={cn(PAGE_HEAD, "pb-0")}>
@@ -435,7 +513,7 @@ export function LectureTimeline({ courseId, view, focus, skipped, actions, error
 					items={items}
 					preview={preview}
 					keyOf={(l) => l.lectureId}
-					render={(l) => <LectureRow l={l} open={open.has(l.lectureId)} onToggle={() => toggle(l.lectureId)} courseId={courseId} skipped={skipped} actions={actions} />}
+					render={(l) => <LectureRow l={l} sessions={groupSessions(l, rows)} open={open.has(l.lectureId)} onToggle={() => toggle(l.lectureId)} courseId={courseId} skipped={skipped} actions={actions} />}
 					text={(l) => `${l.title} ${l.label}`}
 					noun="lectures"
 					storageKey={`${courseId}:lecture-timeline`}
@@ -451,10 +529,10 @@ export function LectureTimeline({ courseId, view, focus, skipped, actions, error
 						</OtherRow>
 					</div>
 				)}
-				{other.sessions.length > 0 && (
+				{otherSessions.length > 0 && (
 					<div className="border-t border-border">
-						<OtherRow id="sessions" title="Other sessions" count={other.sessions.length} open={open.has("other-sessions")} onToggle={() => toggle("other-sessions")}>
-							<SessionList sessions={other.sessions} storageKey={`${courseId}:sessions:other`} testid="lecture-sessions-other" />
+						<OtherRow id="sessions" title="Other sessions" count={otherSessions.length} open={open.has("other-sessions")} onToggle={() => toggle("other-sessions")}>
+							<SessionList sessions={otherSessions} storageKey={`${courseId}:sessions:other`} testid="lecture-sessions-other" />
 						</OtherRow>
 					</div>
 				)}
@@ -470,24 +548,57 @@ export function gapMeta(g: Pick<HeavyGap, "lectureLabel" | "onNextTest">, focus:
 	return [g.lectureLabel ?? "", g.onNextTest && focus.assessmentTitle ? `on ${focus.assessmentTitle}` : ""].filter(Boolean).join(" · ");
 }
 
+/** How many gap rows show before "Show all" (manager note 2: the timeline in the first desktop viewport). */
+export const GAP_ROWS = 3;
+
 export function HeaviestGaps({
 	focus,
 	actions,
 	skipped,
 	weigh,
+	error,
+	storageKey = "heaviest-gaps",
 }: {
 	focus: StudyFocusView;
 	actions: TimelineActions;
 	skipped: ReadonlySet<string>;
 	/** Read exams, for a class without weights: where it stands and how to run it. */
 	weigh?: { canWeigh: boolean; running: boolean; error: string | null; onWeigh: () => void };
+	/** A start from a gap row failed: shown here, where it was asked for (Astra review, finding 10). */
+	error?: string | null;
+	storageKey?: string;
 }) {
 	const gaps = focus.heaviestGaps.filter((g) => !skipped.has(g.skillId));
+	const { items, preview } = shortRows(gaps.map((g) => ({ ...g, id: g.skillId })), undefined, 0, GAP_ROWS);
+	const gapRow = (g: HeavyGap) => {
+		const meta = gapMeta(g, focus);
+		return (
+			<div className="flex min-h-11 items-center gap-3 py-1" data-testid={`gap-${g.skillId}`} data-status={g.status}>
+				<StatusMark status={g.status} />
+				<span className="min-w-0 flex-1">
+					<span className="block truncate text-body font-medium" title={g.name}>
+						{g.name}
+					</span>
+					{meta && <span className="block truncate text-meta text-muted-foreground">{meta}</span>}
+				</span>
+				<WeightChip tier={g.tier} testid={`gap-tier-${g.skillId}`} />
+				<span className="flex shrink-0 items-center gap-1.5">
+					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-learn-${g.skillId}`} onClick={() => actions.topic("learn", g.skillId, g.lectureId)}>
+						{g.status === "not_yet" ? "Learn" : "Learn again"}
+					</button>
+					<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-practice-${g.skillId}`} onClick={() => actions.topic("practice", g.skillId, g.lectureId)}>
+						Practice
+					</button>
+				</span>
+			</div>
+		);
+	};
 	return (
 		<section data-testid="heaviest-gaps" className="min-w-0">
 			<h2 className={cn(PAGE_HEAD, "pb-0")}>
 				Heaviest gaps{focus.weighed && gaps.length > 0 && <span className={HEAD_COUNT}>{gaps.length}</span>}
 			</h2>
+			{error && <ErrorNotice error={error} what="Couldn't start the session." testid="heaviest-gaps-error" className="mb-2" />}
 			{!focus.weighed ? (
 				// one quiet hint, never a row of "light" labels: without weights nothing is heavier than anything else
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1" data-testid="heaviest-gaps-unweighed">
@@ -506,32 +617,20 @@ export function HeaviestGaps({
 				</p>
 			) : (
 				<>
-					<p className="pb-2 text-meta text-muted-foreground">{focus.mode === "exam" ? "The topics on the next test first, heaviest first." : "The examined topics you do not have yet, heaviest first."}</p>
-					<div className="divide-y divide-border border-y border-border">
-						{gaps.map((g) => {
-							const meta = gapMeta(g, focus);
-							return (
-								<div key={g.skillId} className="flex min-h-12 items-center gap-3 py-1.5" data-testid={`gap-${g.skillId}`} data-status={g.status}>
-									<StatusMark status={g.status} />
-									<span className="min-w-0 flex-1">
-										<span className="block truncate text-body font-medium" title={g.name}>
-											{g.name}
-										</span>
-										{meta && <span className="block truncate text-meta text-muted-foreground">{meta}</span>}
-									</span>
-									<WeightChip tier={g.tier} testid={`gap-tier-${g.skillId}`} />
-									<span className="flex shrink-0 items-center gap-1.5">
-										<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-learn-${g.skillId}`} onClick={() => actions.topic("learn", g.skillId, g.lectureId)}>
-											{g.status === "not_yet" ? "Learn" : "Learn again"}
-										</button>
-										<button type="button" className={cn(SMALL, "lh-touch")} disabled={actions.busy} data-testid={`gap-practice-${g.skillId}`} onClick={() => actions.topic("practice", g.skillId, g.lectureId)}>
-											Practice
-										</button>
-									</span>
-								</div>
-							);
-						})}
-					</div>
+					<p className="pb-1 text-meta text-muted-foreground">{focus.mode === "exam" ? "The topics on the next test first, heaviest first." : "The examined topics you do not have yet, heaviest first."}</p>
+					<ShortList
+						items={items}
+						preview={preview}
+						keyOf={(g) => g.skillId}
+						render={(g) => gapRow(g)}
+						text={(g) => g.name}
+						noun="gaps"
+						storageKey={storageKey}
+						unbounded
+						testid="heaviest-gaps-list"
+						className="border-y border-border"
+						rowsClassName="divide-y divide-border"
+					/>
 				</>
 			)}
 		</section>
@@ -544,11 +643,24 @@ export function HeaviestGaps({
  * The top of the Next up card: the mode line and the page's one primary action. Continue starts what the focus names:
  * the earliest unfinished lecture as a walk, or (exam mode) the heaviest gap's topic, each filed under its lecture.
  */
-export function FocusBlock({ focus, lectures, busy, onContinue }: { focus: StudyFocusView; lectures: readonly LectureProgress[]; busy: boolean; onContinue: () => void }) {
+export function FocusBlock({
+	focus,
+	lectures,
+	busy,
+	onContinue,
+	error,
+}: {
+	focus: StudyFocusView;
+	lectures: readonly LectureProgress[];
+	busy: boolean;
+	onContinue: () => void;
+	/** Continue's start failed (e.g. a stale page's 409): shown under it, where it was asked for (Astra review, finding 10). */
+	error?: string | null;
+}) {
 	const title = continueTitle(focus, lectures);
 	return (
-		<div className="pb-4" data-testid="study-focus" data-mode={focus.mode}>
-			<p className="text-meta font-medium text-muted-foreground" data-testid="study-focus-mode">
+		<div className="pb-3" data-testid="study-focus" data-mode={focus.mode}>
+			<p className="text-meta font-medium text-muted-foreground" data-testid="study-focus-mode" data-unmapped={focus.mode === "lectures" && focus.unmappedTest ? "true" : undefined}>
 				{modeLine(focus)}
 			</p>
 			{title ? (
@@ -557,8 +669,8 @@ export function FocusBlock({ focus, lectures, busy, onContinue }: { focus: Study
 						<span className="line-clamp-2 break-words">{title.text}</span>
 						{title.tier && <WeightChip tier={title.tier} testid="study-focus-tier" />}
 					</span>
-					<button type="button" className={HERO_BTN} disabled={busy} aria-label={title.text} data-testid="study-focus-continue" onClick={onContinue}>
-						Continue
+					<button type="button" className={HERO_BTN} disabled={busy} aria-label={title.text} data-testid="study-focus-continue" data-action={focus.continue?.action} onClick={onContinue}>
+						{focus.continue?.kind === "lecture" && focus.continue.action === "resume" ? "Resume" : "Continue"}
 					</button>
 				</div>
 			) : (
@@ -566,6 +678,7 @@ export function FocusBlock({ focus, lectures, busy, onContinue }: { focus: Study
 					Nothing is left to learn here. Practice the heaviest topics, or review.
 				</p>
 			)}
+			{error && <ErrorNotice error={error} what="Couldn't start the session." testid="study-focus-error" className="mt-2" />}
 		</div>
 	);
 }

@@ -32,7 +32,8 @@ const none = new Set<string>();
 
 describe("lecture timeline helpers", () => {
 	it("labels the counts and the breakdown", () => {
-		assert.equal(T.countsLabel({ got: 3, shaky: 1, notYet: 1, total: 5 }), "3/5 topics");
+		assert.equal(T.countsLabel({ got: 3, shaky: 1, notYet: 1, total: 5 }), "3/5 got · 1 shaky");
+		assert.equal(T.countsLabel({ got: 0, shaky: 0, notYet: 2, total: 2 }), "0/2 got", "untouched topics read differently from shaky ones");
 		assert.equal(T.countsLabel({ got: 0, shaky: 0, notYet: 0, total: 0 }), "No topics yet");
 		assert.equal(T.countsBreakdown({ got: 3, shaky: 1, notYet: 1, total: 5 }), "3 got · 1 shaky · 1 not yet");
 		assert.equal(T.countsBreakdown({ got: 2, shaky: 0, notYet: 0, total: 2 }), "2 got");
@@ -63,12 +64,12 @@ describe("lecture timeline helpers", () => {
 	it("the mode line and the Continue words follow the study focus", () => {
 		const exam = patched("exam").studyFocus;
 		assert.equal(T.modeLine(exam), "Midterm in 9 days: heaviest gaps first");
-		assert.equal(T.modeLine({ mode: "exam", assessmentTitle: "Quiz 3", daysLeft: 1 }), "Quiz 3 tomorrow: heaviest gaps first");
-		assert.equal(T.modeLine({ mode: "exam", assessmentTitle: "Quiz 3", daysLeft: 0 }), "Quiz 3 today: heaviest gaps first");
+		assert.equal(T.modeLine({ mode: "exam", assessmentTitle: "Quiz 3", daysLeft: 1, weighed: true }), "Quiz 3 tomorrow: heaviest gaps first");
+		assert.equal(T.modeLine({ mode: "exam", assessmentTitle: "Quiz 3", daysLeft: 0, weighed: true }), "Quiz 3 today: heaviest gaps first");
 		const lectures = patched("lectures");
 		assert.equal(T.modeLine(lectures.studyFocus), "Following the lectures");
-		assert.deepEqual(T.continueTitle(exam, patched("exam").lecturesProgress.lectures), { text: "Work on Name of sk_glycolysis", tier: "heavy" });
-		assert.deepEqual(T.continueTitle(lectures.studyFocus, lectures.lecturesProgress.lectures), { text: "Continue Lecture 2: Glycolysis" });
+		assert.deepEqual(T.continueTitle(exam, patched("exam").lecturesProgress.lectures), { text: "Relearn Name of sk_glycolysis", tier: "heavy" });
+		assert.deepEqual(T.continueTitle(lectures.studyFocus, lectures.lecturesProgress.lectures), { text: "Study Lecture 2: Glycolysis" });
 		assert.equal(T.continueTitle({ ...lectures.studyFocus, continue: null }, []), null);
 	});
 
@@ -100,9 +101,9 @@ describe("lecture timeline helpers", () => {
 
 	it("finds the walk to resume: the newest unfinished one on the lecture", () => {
 		const l3 = patched("lectures").lecturesProgress.lectures[2]!;
-		assert.equal(T.resumableWalk(l3)?.id, "s_a");
-		assert.equal(T.resumableWalk({ sessions: [{ ...l3.sessions[0]!, finished: true }] }), undefined);
-		assert.equal(T.resumableWalk({ sessions: [] }), undefined);
+		assert.equal(T.resumableWalk(l3.sessions)?.id, "s_a");
+		assert.equal(T.resumableWalk([{ ...l3.sessions![0]!, finished: true }]), undefined);
+		assert.equal(T.resumableWalk([]), undefined);
 	});
 
 	it("the timeline's collapsed rows start two lectures before the current one and keep opened ones", () => {
@@ -145,10 +146,10 @@ describe("the fixture follows the contract", () => {
 
 	it("files sessions under their lecture and keeps the rest as other sessions", () => {
 		const { lecturesProgress, sessions } = patched("lectures");
-		const walk = lecturesProgress.lectures[2]!.sessions[0]!;
+		const walk = lecturesProgress.lectures[2]!.sessions![0]!;
 		assert.equal(walk.walk, true);
 		assert.equal(walk.finished, false);
-		assert.deepEqual(lecturesProgress.other.sessions.map((s) => s.id), ["s_f"]);
+		assert.deepEqual(lecturesProgress.other.sessions!.map((s) => s.id), ["s_f"]);
 		assert.equal(sessions.find((s) => s.id === "s_a")?.lectureId, "lc_ui_3");
 	});
 });
@@ -187,8 +188,8 @@ describe("the timeline components", () => {
 	it("lists the lectures with their counts and tier, the current one open to its topics and sessions", () => {
 		const out = html("lectures");
 		for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.match(out, new RegExp(`data-testid="lecture-toggle-lc_ui_${n}"`));
-		assert.match(out, /data-testid="lecture-counts-lc_ui_1"[^>]*>2\/2 topics</);
-		assert.match(out, /data-testid="lecture-counts-lc_ui_3"[^>]*>1\/2 topics</);
+		assert.match(out, /data-testid="lecture-counts-lc_ui_1"[^>]*>2\/2 got</);
+		assert.match(out, /data-testid="lecture-counts-lc_ui_3"[^>]*>1\/2 got · 1 shaky</);
 		assert.match(out, /data-testid="lecture-counts-lc_ui_7"[^>]*>No topics yet</);
 		assert.match(out, /data-testid="lecture-tier-lc_ui_2"[^>]*data-tier="heavy"/);
 		// the class is at Lecture 4: it is open, the others are not
@@ -222,13 +223,17 @@ describe("the timeline components", () => {
 	it("Heaviest gaps: rows with the tier, the lecture and Learn / Practice; the hint without weights", () => {
 		const exam = patched("exam").studyFocus;
 		const out = renderToStaticMarkup(<T.HeaviestGaps focus={exam} actions={noActions} skipped={none} />);
-		assert.equal((out.match(/data-testid="gap-sk_/g) ?? []).length >= 5, true);
+		// manager note 2: three rows, the rest behind "Show all" (the timeline stays in the first viewport)
+		assert.equal((out.match(/data-testid="gap-sk_/g) ?? []).length, T.GAP_ROWS);
+		assert.match(out, /Show all/);
 		assert.match(out, /data-testid="gap-tier-sk_glycolysis"[^>]*data-tier="heavy"/);
 		assert.match(out, /Lecture 2 · on Midterm/);
 		assert.match(out, /data-testid="gap-learn-sk_glycolysis"/);
 		assert.match(out, /data-testid="gap-practice-sk_glycolysis"/);
-		// out of the test's scope: no "on Midterm"
-		assert.match(out, /data-testid="gap-sk_calvin"[^]*?Lecture 6</);
+		// out of the test's scope: no "on Midterm" (a fourth row: past the three shown first)
+		const all = renderToStaticMarkup(<T.HeaviestGaps focus={{ ...exam, heaviestGaps: exam.heaviestGaps.filter((g) => g.onNextTest === false) }} actions={noActions} skipped={none} />);
+		assert.match(all, /data-testid="gap-sk_calvin"[^]*?Lecture 6</);
+		assert.doesNotMatch(all, /on Midterm/);
 		const unweighed = renderToStaticMarkup(<T.HeaviestGaps focus={patched("unweighed").studyFocus} actions={noActions} skipped={none} weigh={{ canWeigh: true, running: false, error: null, onWeigh: () => {} }} />);
 		assert.match(unweighed, /Exam weights appear after Read exams\./);
 		assert.match(unweighed, /data-testid="heaviest-gaps-weigh"/);
@@ -242,13 +247,13 @@ describe("the timeline components", () => {
 		const exam = patched("exam");
 		const out = renderToStaticMarkup(<T.FocusBlock focus={exam.studyFocus} lectures={exam.lecturesProgress.lectures} busy={false} onContinue={() => {}} />);
 		assert.match(out, /Midterm in 9 days: heaviest gaps first/);
-		assert.match(out, /Work on Name of sk_glycolysis/);
+		assert.match(out, /Relearn Name of sk_glycolysis/);
 		assert.match(out, /data-testid="study-focus-tier"[^>]*data-tier="heavy"/);
 		assert.equal((out.match(/data-testid="study-focus-continue"/g) ?? []).length, 1);
 		const lectures = patched("lectures");
 		const lec = renderToStaticMarkup(<T.FocusBlock focus={lectures.studyFocus} lectures={lectures.lecturesProgress.lectures} busy={false} onContinue={() => {}} />);
 		assert.match(lec, /Following the lectures/);
-		assert.match(lec, /Continue Lecture 2: Glycolysis/);
+		assert.match(lec, /Study Lecture 2: Glycolysis/);
 		assert.doesNotMatch(lec, /data-testid="study-focus-tier"/);
 		const done = renderToStaticMarkup(<T.FocusBlock focus={{ ...lectures.studyFocus, continue: null }} lectures={[]} busy={false} onContinue={() => {}} />);
 		assert.match(done, /data-testid="study-focus-done"/);

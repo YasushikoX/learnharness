@@ -151,7 +151,7 @@ import {
 	retryFallbackModel,
 } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
-import { FinishLessonButton, LessonFinishedLine, courseOfView } from "@/components/lesson-finish";
+import { FinishLessonButton, LessonFinishedLine, courseOfView, finishLabels } from "@/components/lesson-finish";
 import { LessonResultCard } from "@/components/lesson-result-card";
 import { ClassChangeCard, FeedbackChangesCard, type ClassChangeData } from "@/components/class-change-card";
 import { SessionFeedback, TeachingFeedbackCard } from "@/components/session-feedback";
@@ -706,6 +706,8 @@ export function Chat({
 	const course = useMemo(() => courseOfView(messages), [messages]);
 	const isLesson = course?.mode === "learn";
 	const lessonSkill = isLesson ? course.skills[0]?.name : undefined;
+	// Astra review, finding 13: each finish divider names the topic its own call finished (a lecture walk finishes several)
+	const finishLabelsByCall = useMemo(() => (isLesson ? finishLabels(messages, course) : new Map<string, { skill?: string; topic?: { done: number; total: number } }>()), [isLesson, messages, course]);
 	// An Ask conversation (2026-11-25): no phase arc, no graph extraction, no finish. Read from the persisted course link
 	// (the transcript of an Ask chat carries no course marker, and a forged one must not make it a lesson).
 	const askSession = courseMode === "ask";
@@ -2384,7 +2386,7 @@ export function Chat({
 														// divider as the learner's button, once it went through.
 														return part.state === "output-available" ? (
 															<div key={pk}>
-																<LessonFinishedLine skill={lessonSkill} lesson={isLesson} />
+																{((l) => <LessonFinishedLine skill={l?.skill ?? lessonSkill} lesson={isLesson} {...(l?.topic ? { topic: l.topic } : {})} />)(part.type === "tool-finish_lesson" && part.toolCallId ? finishLabelsByCall.get(part.toolCallId) : undefined)}
 																{isLesson && part.type === "tool-finish_lesson" && <LessonResultCard chatId={chatId} callId={part.toolCallId} />}
 															</div>
 														) : null;

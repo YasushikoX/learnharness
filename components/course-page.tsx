@@ -46,7 +46,7 @@ import { dragHasFiles, useMaterials, type MaterialsApi } from "@/components/use-
 import { Hint } from "@/components/ui/hint";
 import { LearnPaceDialog } from "@/components/learn-pace-dialog";
 import { ExamPlanSection, useExamActions, WeightEditContext, WeightEditor, WeightNote } from "@/components/exam-plan";
-import { FocusBlock, HeaviestGaps, LectureTimeline, lectureSessionBody, lectureStarts, RecentStrip, type StartOptions } from "@/components/lecture-timeline";
+import { FocusBlock, HeaviestGaps, LectureTimeline, latestOnly, lectureSessionBody, lectureStarts, RecentStrip, startErrorFor, topicLectures, type StartOptions, type StartOrigin } from "@/components/lecture-timeline";
 import { SkillMap } from "@/components/skill-map";
 import { DepthEditor, DepthPill, DepthUndoNote, SkillDepthContext, useSkillDepthEdits } from "@/components/skill-depth";
 import { SidebarToggle } from "@/components/sidebar";
@@ -604,11 +604,12 @@ export function CourseBody({
 	error,
 	onDraft,
 	onApprove,
-	onStart,
+	onStart: onStartSkill,
 	onRetest,
 	onPracticeSet,
 	onStartLecture,
 	startError,
+	onOpenChat,
 	materialCount,
 	files,
 	dropping = false,
@@ -632,8 +633,11 @@ export function CourseBody({
 	/** Lectures first (2026-12-11): start a session filed under a lecture: one topic's Learn / Practice, "Study this lecture"
 	 *  (a walk), "Practice this lecture", or Continue. Absent (render tests): a topic falls back to `onStart`. */
 	onStartLecture?: (mode: CourseMode, opts: StartOptions) => void;
-	/** The last request's error (a 409 "Everything in Lecture 5 is done…"), shown at the lecture timeline. */
-	startError?: string | null;
+	/** The last lecture-first start's error (a 409 "Everything in Lecture 5 is done…"), shown in the section it was asked
+	 *  from (Astra review, finding 10: Continue, the Heaviest gaps or the timeline). A bare string: the timeline. */
+	startError?: string | { from?: StartOrigin; message: string } | null;
+	/** Open a chat (Continue's "Resume …": the walk's own chat). */
+	onOpenChat?: (chatId: string) => void;
 	/** Start a placement retest: only what is not learned or needs review (owner, 2026-11-16). */
 	onRetest?: () => void;
 	/** Start one practice session on the chosen skills ("Choose skills" mode). */
@@ -653,6 +657,14 @@ export function CourseBody({
 	/** The vocabulary coverage actions (WP5): edits, "Map the class's terms", approve leaving terms unassigned. */
 	onCoverage?: CoverageActions;
 }) {
+	// Astra review, finding 2: a topic a lecture teaches is started under that lecture from ANY row (the Skills list, Next
+	// new topics, a gap), so it gets the same lecture grounding as a start from the timeline
+	const lectureOfTopic = topicLectures(data.lecturesProgress);
+	const onStart = (mode: CourseMode, skillId?: string) => {
+		const lectureId = skillId !== undefined && (mode === "learn" || mode === "practice") ? lectureOfTopic.get(skillId) : undefined;
+		if (lectureId && onStartLecture) onStartLecture(mode, { skillId, lectureId });
+		else onStartSkill(mode, skillId);
+	};
 	// The map opens where the learner is: what is due, then what is next.
 	const mapFocus = useMemo(
 		() => (data.review.length + data.nextUp.length > 0 ? [...data.review, ...data.nextUp] : data.learning),
@@ -822,15 +834,23 @@ export function CourseBody({
 	const focus = data.studyFocus;
 	const lecturesView = data.lecturesProgress;
 	const showTimeline = !!lecturesView && lecturesView.lectures.length > 0;
-	const startIn = (mode: CourseMode, opts: StartOptions) => (onStartLecture ? onStartLecture(mode, opts) : onStart(mode, opts.skillId));
-	const lectureActions = lectureStarts(startIn, busy);
-	const continueFocus = () => lectureActions.continue(focus?.continue ?? null);
+	const startIn = (mode: CourseMode, opts: StartOptions) => (onStartLecture ? onStartLecture(mode, opts) : onStartSkill(mode, opts.skillId));
+	// one action set per section: a failed start shows where it was asked for (Astra review, finding 10)
+	const actionsFrom = (from: StartOrigin) => lectureStarts(startIn, busy, { from, ...(onOpenChat ? { openChat: onOpenChat } : {}) });
+	const lectureActions = actionsFrom("timeline");
+	const gapActions = actionsFrom("gaps");
+	const focusActions = actionsFrom("focus");
+	const continueFocus = () => focusActions.continue(focus?.continue ?? null);
+	const errorFrom = (from: StartOrigin): string | null => startErrorFor(startError, from, showTimeline);
+	const gapError = errorFrom("gaps");
+	const fc = focus?.continue;
+	const focusSkillId = fc?.kind === "skill" && fc.action !== "practice" ? fc.skillId : undefined;
 	const exam = useExamActions(course.id, () => onChanged?.());
 	const afterNextUp =
 		focus || showTimeline ? (
 			<div className="min-w-0 space-y-8" data-testid="course-lectures-first">
-				{focus && <HeaviestGaps focus={focus} actions={lectureActions} skipped={skippedIds} weigh={{ canWeigh: !drafting && materialCount > 0, running: data.weighing === true || exam.starting, error: exam.error, onWeigh: () => void exam.weigh() }} />}
-				{showTimeline && <LectureTimeline courseId={course.id} view={lecturesView} {...(focus ? { focus } : {})} skipped={skippedIds} actions={lectureActions} error={startError ?? null} />}
+				{focus && <HeaviestGaps focus={focus} actions={gapActions} skipped={skippedIds} error={gapError} storageKey={`${course.id}:heaviest-gaps`} weigh={{ canWeigh: !drafting && materialCount > 0, running: data.weighing === true || exam.starting, error: exam.error, onWeigh: () => void exam.weigh() }} />}
+				{showTimeline && <LectureTimeline courseId={course.id} view={lecturesView} sessions={data.sessions} {...(focus ? { focus } : {})} skipped={skippedIds} actions={lectureActions} error={errorFrom("timeline")} />}
 				{/* a compact Recent strip: the full history sits under its lectures; this keeps a walk in progress one click away */}
 				{showTimeline ? <RecentStrip sessions={data.sessions} /> : data.sessions.length > 0 ? <SessionsSection sessions={data.sessions} /> : null}
 			</div>
@@ -905,7 +925,7 @@ export function CourseBody({
 					onChanged={() => onChanged?.()}
 					afterNextUp={afterNextUp}
 					// lectures first: the mode line and the one Continue action head the Next up card
-					{...(focus ? { focusCard: <FocusBlock focus={focus} lectures={lecturesView?.lectures ?? []} busy={busy} onContinue={continueFocus} /> } : {})}
+					{...(focus ? { focusCard: <FocusBlock focus={focus} lectures={lecturesView?.lectures ?? []} busy={busy} onContinue={continueFocus} error={errorFrom("focus")} />, ...(focusSkillId ? { focusSkillId } : {}) } : {})}
 					// WP9: where the class is, what you have learned of it, and the next test's readiness
 					{...(data.standing ? { standing: data.standing } : {})}
 				/>
@@ -1250,20 +1270,31 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const [scrolled, setScrolled] = useState(false);
 
+	// Astra review, finding 11: refreshes race (events, a start's own refresh, the mount refresh); only the newest one's
+	// answer is applied, so an older, slower response never puts a stale timeline back
+	const refreshSeq = useRef(latestOnly());
 	const refresh = useCallback(async () => {
+		const seq = refreshSeq.current.begin();
 		try {
 			// the learner's time zone: every "today" of the class (WP9 review 1, finding 10)
 			const res = await fetch(`/api/courses/${courseId}`, { cache: "no-store", headers: clientTimeZoneHeader() });
+			if (!refreshSeq.current.isLatest(seq)) return;
 			if (res.status === 404) {
 				router.push("/");
 				return;
 			}
 			const next = (await res.json()) as CoursePayload;
+			if (!refreshSeq.current.isLatest(seq)) return;
 			setData(next);
 		} catch {
 			/* keep the last snapshot */
 		}
 	}, [courseId, router]);
+	// Astra review, finding 11: the page can mount from a cached snapshot (history navigation back from a chat), and a
+	// finish that happened while the chat was open is not replayed by the events channel: read the class fresh on mount
+	useEffect(() => {
+		void refresh();
+	}, [refresh]);
 
 	const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const schedule = () => {
@@ -1333,10 +1364,12 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 	// Lectures first (2026-12-11): a session filed under a lecture (request body `lectureId`, `lectureWalk`; the server
 	// validates them and answers 409 with a plain sentence, e.g. "Everything in Lecture 5 is done: practice or review it
 	// instead", which the lecture timeline shows where the button was).
-	const [lectureError, setLectureError] = useState<string | null>(null);
+	const [lectureError, setLectureError] = useState<{ from?: StartOrigin; message: string } | null>(null);
 	const onStartLecture = async (mode: CourseMode, opts: StartOptions, pace?: Pace) => {
 		setLectureError(null);
-		const res = await call(`/api/courses/${courseId}/sessions`, lectureSessionBody(mode, opts, pace), setLectureError);
+		// a start from a row outside the lecture sections (the Skills list, Next new topics) fails where those always did
+		const onError = opts.from ? (message: string) => setLectureError({ from: opts.from, message }) : setError;
+		const res = await call(`/api/courses/${courseId}/sessions`, lectureSessionBody(mode, opts, pace), onError);
 		if (!res) return;
 		const { id, prompt } = (await res.json()) as { id: string; prompt: string };
 		router.push(`/chat/${id}?prompt=${encodeURIComponent(prompt)}`);
@@ -1371,13 +1404,23 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 		[data.skills, depthEdits],
 	);
 	// The sidebar's Today opens a lesson's pace dialog through ?learn=<skill id>.
-	const wantedLearn = useSearchParams().get("learn");
+	// Lectures first: Today's Continue opens a lecture walk's pace dialog through ?study=<lecture id>, and a topic it names
+	// comes with its lecture (?lecture=), so the session is filed there
+	const params = useSearchParams();
+	const wantedLearn = params.get("learn");
+	const wantedLecture = params.get("lecture");
+	const wantedStudy = params.get("study");
 	useEffect(() => {
-		if (!wantedLearn) return;
-		if (data.skills.some((s) => s.id === wantedLearn)) setLearnSkill(wantedLearn);
+		if (!wantedLearn && !wantedStudy) return;
+		const lectures = data.lecturesProgress?.lectures ?? [];
+		if (wantedStudy && lectures.some((l) => l.lectureId === wantedStudy)) setLearnOpts({ lectureId: wantedStudy, lectureWalk: true, from: "focus" });
+		else if (wantedLearn && data.skills.some((s) => s.id === wantedLearn)) {
+			const lecture = wantedLecture && lectures.some((l) => l.lectureId === wantedLecture && l.topics.some((t) => t.skillId === wantedLearn)) ? wantedLecture : undefined;
+			setLearnOpts(lecture ? { skillId: wantedLearn, lectureId: lecture, from: "focus" } : { skillId: wantedLearn });
+		}
 		router.replace(`/course/${courseId}`);
-		// every arrival by a link with ?learn=, also from another lesson of the same course (the effect follows the URL)
-	}, [wantedLearn]);
+		// every arrival by a link with ?learn= / ?study=, also from another lesson of the same course (the effect follows the URL)
+	}, [wantedLearn, wantedStudy, wantedLecture]);
 
 	const [nameSaved, setNameSaved] = useState(false);
 	useEffect(() => {
@@ -1583,6 +1626,7 @@ export function CoursePage({ courseId, initial }: { courseId: string; initial: C
 									else void onStartLecture(mode, opts);
 								}}
 								startError={lectureError}
+								onOpenChat={(chatId) => router.push(`/chat/${chatId}`)}
 								onPracticeSet={(ids) => void onPracticeSet(ids)}
 							onRetest={() => void onRetest()}
 							materialCount={materialCount}

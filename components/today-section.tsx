@@ -62,7 +62,8 @@ export function todayLines(courses: readonly TodayCourse[], max = TODAY_MAX_LINE
 
 /** Every item line across the courses, uncapped: the Today page's count. Pure. */
 export function todayItemCount(courses: readonly TodayCourse[]): number {
-	return courses.reduce((n, c) => n + (c.reviewDue > 0 ? 1 : 0) + c.lessons.length, 0);
+	// lectures first: a class's Continue (`focus`) is an item of its own; its lessons are the next NEW topics after it
+	return courses.reduce((n, c) => n + (c.reviewDue > 0 ? 1 : 0) + (c.focus ? 1 : 0) + c.lessons.length, 0);
 }
 
 /** The Today data, fresh on the same events as the course list (the sidebar row and the Today page). */
@@ -101,11 +102,13 @@ export function useTodayCourses(initial: TodayCourse[] | null = null) {
 export function useStartReview() {
 	const router = useRouter();
 	const [busy, setBusy] = useState(false);
-	const startReview = async (courseId: string) => {
+	/** Start a session straight from Today: the review, or (lectures first) Continue's "Practice X" filed under its
+	 *  lecture. A failure opens the class page, which says what is possible now. */
+	const startSession = async (courseId: string, body: Record<string, unknown>) => {
 		if (busy) return;
 		setBusy(true);
 		try {
-			const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() }, body: JSON.stringify({ mode: "review" }) });
+			const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/sessions`, { method: "POST", headers: { "Content-Type": "application/json", ...clientTimeZoneHeader() }, body: JSON.stringify(body) });
 			if (!res.ok) {
 				router.push(`/course/${courseId}`);
 				return;
@@ -118,7 +121,8 @@ export function useStartReview() {
 			setBusy(false);
 		}
 	};
-	return { busy, startReview };
+	const startReview = (courseId: string) => startSession(courseId, { mode: "review" });
+	return { busy, startReview, startSession };
 }
 
 /**
