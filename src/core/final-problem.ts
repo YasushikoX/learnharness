@@ -11,7 +11,7 @@
  */
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { FINISH_LESSON_TOOL, VOCABULARY_REFUSAL_HEAD } from "./course-session.ts";
+import { FINISH_LESSON_TOOL, VOCABULARY_REFUSAL_HEAD, WALK_TOPIC_REFUSAL_HEAD } from "./course-session.ts";
 import { DEPTHS, type Depth } from "./depth.ts";
 import type { LhMessage } from "./native-messages.ts";
 import { normalizeQuizType } from "./question-core.ts";
@@ -56,7 +56,8 @@ function lastFinishAttempt(messages: readonly unknown[], exceptCallId: string): 
 	for (const m of messages) {
 		const r = m as ToolResultMessage;
 		if (roleOf(m) !== "toolResult" || r.toolName !== FINISH_LESSON_TOOL || !r.isError) continue;
-		if (r.content.some((b) => b.type === "text" && b.text.startsWith(VOCABULARY_REFUSAL_HEAD))) vocabularyRefused.add(r.toolCallId);
+		// lectures first (2026-12-11): a walk's refusal for a missing or wrong topic id is no attempt either
+		if (r.content.some((b) => b.type === "text" && (b.text.startsWith(VOCABULARY_REFUSAL_HEAD) || b.text.includes(WALK_TOPIC_REFUSAL_HEAD)))) vocabularyRefused.add(r.toolCallId);
 	}
 	for (let i = messages.length - 1; i >= 0; i--) {
 		if (roleOf(messages[i]) !== "assistant") continue;

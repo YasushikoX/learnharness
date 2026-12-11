@@ -16,7 +16,7 @@
 
 import type { AfterToolCallContext, AfterToolCallResult } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { FINISH_LESSON_TOOL } from "../core/course-session.ts";
+import { FINISH_LESSON_TOOL, sinceLastLessonFinish } from "../core/course-session.ts";
 import { FINISH_NOT_PASSED_TEXT, finalProblemDepthOf, finalProblemSpanOf, lessonHintsBlock, recallOpenersOf, renderFinalProblemSpan } from "../core/final-problem.ts";
 import { gradeFailureReason } from "../core/grade-failure.ts";
 import type { Grade } from "../core/mastery.ts";
@@ -31,6 +31,9 @@ export interface LessonGradeContext {
 	sessionModel?: ResolvedModelSpec;
 	/** The learned prerequisites a recall opener may test (names for the grader's prompt). */
 	openerSkills?: ReadonlyArray<{ id: string; name: string }>;
+	/** Lectures first (2026-12-11): a lecture walk's topics. A finish naming one of them (its `skillId`) is graded for
+	 *  THAT topic; `skill` is the fallback (the walk's current topic). */
+	walkSkills?: ReadonlyArray<{ id: string; name: string }>;
 }
 
 async function gradeOpeners(
@@ -59,6 +62,9 @@ async function gradeOpeners(
 export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined> {
 	return async ({ toolCall, assistantMessage, isError, context, result }, signal) => {
 		if (toolCall.name !== FINISH_LESSON_TOOL || isError) return undefined;
+		// the topic this finish is for (a lecture walk names it), else the lesson's one skill
+		const topic = (toolCall.arguments as { skillId?: unknown } | undefined)?.skillId;
+		const skill = (typeof topic === "string" ? ctx.walkSkills?.find((s) => s.id === topic) : undefined) ?? ctx.skill;
 		const grader = installedPracticeGrader();
 		// the hook's details REPLACE the call's: keep what the call stamped (class redesign phase 1: `depths`)
 		const called = typeof result?.details === "object" && result.details !== null ? (result.details as Record<string, unknown>) : {};
@@ -72,20 +78,22 @@ export function lessonGradeHook(ctx: LessonGradeContext): (call: AfterToolCallCo
 		// CR1 review fix 4: the depth the graded final problem was POSED at (core/final-problem.ts stampFinalDepth) wins over
 		// the live depth the finish read: a depth raised after the question was asked certifies nothing it did not ask
 		const posed = finalProblemDepthOf(span);
-		const own = posed ? { ...called, depths: { ...((called.depths as Record<string, unknown> | undefined) ?? {}), [ctx.skill.id]: posed } } : called;
+		const own = posed ? { ...called, depths: { ...((called.depths as Record<string, unknown> | undefined) ?? {}), [skill.id]: posed } } : called;
 		const withOwn = <T extends Record<string, unknown>>(d: T) => ({ ...own, ...d });
 		if (!grader) return posed ? { details: own } : undefined;
 		try {
 			// the hints taken on the lesson's earlier checks ride after the final problem's lines (owner, 2026-11-19)
-			const hints = lessonHintsBlock(live, toolCall.id);
+			// (a lecture walk: only this topic's span, after the previous topic's finish)
+			const topicSpan = ctx.walkSkills ? sinceLastLessonFinish(live) : live;
+			const hints = lessonHintsBlock(topicSpan, toolCall.id);
 			const transcript = [renderFinalProblemSpan(span, toolCall.id), hints].filter(Boolean).join("\n\n");
-			const outcome = await grader({ skills: [ctx.skill], transcript, difficulty: "final problem of a lesson", ...(hints ? { lessonHints: true } : {}) }, signal, ctx.sessionModel);
+			const outcome = await grader({ skills: [skill], transcript, difficulty: "final problem of a lesson", ...(hints ? { lessonHints: true } : {}) }, signal, ctx.sessionModel);
 			const details = { grades: outcome.grades, ...(outcome.gradedBy ? { gradedBy: outcome.gradedBy } : {}), ...(outcome.gradeError ? { gradeError: outcome.gradeError } : {}) };
-			const grade = outcome.grades.find((g) => g.skill === ctx.skill.id)?.grade;
+			const grade = outcome.grades.find((g) => g.skill === skill.id)?.grade;
 			if (grade === "again") return { content: [{ type: "text", text: FINISH_NOT_PASSED_TEXT }], details: withOwn(details), isError: true };
 			// The recall openers (owner, 2026-11-13) count as reviews of their skills. They are graded once, when the lesson
 			// finishes; an opener the grader could not grade adds no evidence (nothing is guessed).
-			const openers = await gradeOpeners(grader, recallOpenersOf(live, toolCall.id), ctx, signal);
+			const openers = await gradeOpeners(grader, recallOpenersOf(topicSpan, toolCall.id), ctx, signal);
 			return { details: withOwn({ ...details, ...(openers.length > 0 ? { openers } : {}) }) };
 		} catch (err) {
 			if (signal?.aborted) return { details: withOwn({ grades: [] }) };

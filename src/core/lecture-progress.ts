@@ -13,9 +13,12 @@
  * (lectureProgress, studyFocus) live here too and are filled in by stream S1.
  */
 
+import type { Assessment, SelfReportStance } from "./assessments.ts";
+import { assessmentScope } from "./assessments.ts";
 import type { CourseMode } from "./contracts/course.ts";
-import type { Depth } from "./depth.ts";
-import type { SkillWeightValue } from "./exam-plan.ts";
+import { certifies, type Depth } from "./depth.ts";
+import { DEFAULT_WEIGHT, type SkillWeightValue } from "./exam-plan.ts";
+import { lecturesBySkill, lectureShortLabel, startFor, type LectureView, type PositionView } from "./lectures.ts";
 
 /** Days before the next dated assessment at which the class switches from lecture order to heaviest gaps first. */
 export const EXAM_MODE_DAYS = 14;
@@ -67,6 +70,9 @@ export interface TopicProgress {
 	lastStudied?: string;
 	/** It is locked (a prerequisite is not learned). Advice only: Learn/Practice still allowed (phase 1). */
 	locked?: boolean;
+	/** S1 addition: the learner skipped it in this class (WP11 skillFocus). Still listed (greyed), but left out of the
+	 *  lecture's counts and tier, the Heaviest gaps, Continue and every walk; Learn/Practice refuse it until un-skipped. */
+	skipped?: true;
 }
 
 /** A session filed under a lecture (or under "Other"). */
@@ -147,4 +153,297 @@ export interface StudyFocusView {
 	heaviestGaps: HeavyGap[];
 	/** The class has any weights (else the page hides weight labels and says Read exams has not run). */
 	weighed: boolean;
+	/** S1 addition: the next dated test is within EXAM_MODE_DAYS but what it covers is not mapped (no skills listed and
+	 *  not "everything"), so the class stays in lectures mode; the page can say so ("map what the Midterm covers to switch
+	 *  to heaviest gaps first"). Absent otherwise. */
+	unmappedTest?: { assessmentId: string; title: string; daysLeft: number };
+}
+
+// ─── builders (stream S1) ───────────────────────────────────────────────────
+
+/** What topicStatus reads about one skill (the course view's skill data). */
+export interface TopicStatusInput {
+	learned: boolean;
+	needsReview: boolean;
+	/** Learned, and its memory fades before the assessment it is timed for (core/mastery.ts partition `fading`). */
+	fading?: boolean;
+	depthShown?: Depth;
+	/** The learner's self-report in force (WP8). */
+	selfReport?: SelfReportStance;
+	/** An open missed problem names it (core/missed-problems.ts openMisses). */
+	openMiss?: boolean;
+}
+
+/**
+ * THE TOPIC STATUS RULE. got = learned AND shown at the depth the class needs (unknown need: learned is enough) AND not
+ * due for review (nor fading, nor said "unsure"/"don't get it", nor an open miss on it). shaky = learned (or shown once:
+ * a depth shown without a learned state) but short of got. not_yet = neither. Pure.
+ */
+export function topicStatus(t: TopicStatusInput, depthNeeded?: Depth): TopicStatus {
+	if (!t.learned) return t.depthShown ? "shaky" : "not_yet";
+	const deepEnough = depthNeeded === undefined || (t.depthShown !== undefined && certifies(t.depthShown, depthNeeded));
+	const doubts = t.needsReview || t.fading === true || t.selfReport === "dont_know" || t.selfReport === "shaky" || t.openMiss === true;
+	return deepEnough && !doubts ? "got" : "shaky";
+}
+
+const TIER_RANK: Record<WeightTier, number> = { heavy: 4, medium: 3, light: 2, not_examined: 1, unweighed: 0 };
+
+/** The heavier of two tiers. Pure. */
+export const heavierTier = (a: WeightTier, b: WeightTier): WeightTier => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
+
+/** One class skill as the builders read it. */
+export interface TopicInput extends TopicStatusInput {
+	id: string;
+	name: string;
+	/** The class's weight entry (absent: none; reads as the default). */
+	weight?: SkillWeightValue;
+	depthNeeded?: Depth;
+	locked?: boolean;
+	skipped?: boolean;
+	lastStudied?: string;
+}
+
+/** One course session as the builders read it (the course view's session rows). */
+export interface SessionInput {
+	id: string;
+	title: string;
+	mode: CourseMode;
+	updatedAt: string;
+	finished?: boolean;
+	lectureId?: string;
+	lectureWalk?: boolean;
+	skillIds?: readonly string[];
+}
+
+export interface LectureProgressInput {
+	/** The class's lectures in timeline order (core/lectures.ts courseLectures). */
+	lectures: readonly LectureView[];
+	/** The class position (core/lectures.ts classPositionOf). */
+	position: PositionView | null;
+	/** The class's skills, in the class's (topological) order. */
+	topics: readonly TopicInput[];
+	/** The class has any weight entry. */
+	classHasWeights: boolean;
+	sessions: readonly SessionInput[];
+}
+
+/** A lecture's short label for rows: "Lecture 5" (the title's own word when it has one), else the date, else the title. */
+export function lectureLabel(l: Pick<LectureView, "n" | "title" | "date">): string {
+	if (l.n !== undefined) {
+		const short = lectureShortLabel(l);
+		return short !== l.title ? short : `Lecture ${l.n}`;
+	}
+	return l.date ?? l.title;
+}
+
+function topicRow(t: TopicInput, classHasWeights: boolean): TopicProgress {
+	return {
+		skillId: t.id,
+		name: t.name,
+		status: topicStatus(t, t.depthNeeded),
+		...(t.weight !== undefined ? { weight: t.weight } : {}),
+		tier: weightTier(t.weight, classHasWeights),
+		...(t.depthNeeded ? { depthNeeded: t.depthNeeded } : {}),
+		...(t.depthShown ? { depthShown: t.depthShown } : {}),
+		...(t.lastStudied ? { lastStudied: t.lastStudied } : {}),
+		...(t.locked ? { locked: true } : {}),
+		...(t.skipped ? { skipped: true as const } : {}),
+	};
+}
+
+/** Where a session is filed: its own lecture when that lecture still exists, else the earliest lecture of its first skill;
+ *  a placement test or an Ask conversation (class-wide) and a session with no placed skill go under "Other". Pure. */
+export function lectureOfSession(s: Pick<SessionInput, "lectureId" | "skillIds" | "mode">, lectureIds: ReadonlySet<string>, bySkill: ReadonlyMap<string, readonly string[]>): string | undefined {
+	if (s.lectureId && lectureIds.has(s.lectureId)) return s.lectureId;
+	if (s.mode === "placement" || s.mode === "ask") return undefined;
+	const first = s.skillIds?.[0];
+	return first ? bySkill.get(first)?.[0] : undefined;
+}
+
+/**
+ * THE LECTURES TIMELINE. Lectures in timeline order, each with its topics in lecture order (the class's own skills only),
+ * their counts (skipped topics left out), the heaviest topic's tier, and the sessions filed under it newest first
+ * (lectureOfSession). Skills no lecture teaches and sessions filed under none go to `other`. Pure.
+ */
+export function lectureProgress(input: LectureProgressInput): LecturesProgressView {
+	const topicById = new Map(input.topics.map((t) => [t.id, t]));
+	const lectureIds = new Set(input.lectures.map((l) => l.id));
+	const bySkill = lecturesBySkill(input.lectures);
+	const posIdx = input.position?.lectureId ? input.lectures.findIndex((l) => l.id === input.position!.lectureId) : -1;
+	const newestFirst = [...input.sessions].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+	const filed = new Map<string, LectureSessionRef[]>();
+	const otherSessions: LectureSessionRef[] = [];
+	for (const s of newestFirst) {
+		const ref: LectureSessionRef = {
+			id: s.id,
+			title: s.title,
+			mode: s.mode,
+			updatedAt: s.updatedAt,
+			...(s.finished ? { finished: true } : {}),
+			...(s.lectureWalk ? { walk: true } : {}),
+			skillIds: [...(s.skillIds ?? [])],
+		};
+		const at = lectureOfSession(s, lectureIds, bySkill);
+		if (at) filed.set(at, [...(filed.get(at) ?? []), ref]);
+		else otherSessions.push(ref);
+	}
+	const lectures = input.lectures.map((l, i): LectureProgress => {
+		const topics = [...new Set(l.skillIds)].filter((id) => topicById.has(id)).map((id) => topicRow(topicById.get(id)!, input.classHasWeights));
+		const counted = topics.filter((t) => !t.skipped);
+		const counts = { got: 0, shaky: 0, notYet: 0, total: counted.length };
+		for (const t of counted) {
+			if (t.status === "got") counts.got++;
+			else if (t.status === "shaky") counts.shaky++;
+			else counts.notYet++;
+		}
+		const tier = counted.reduce<WeightTier>((best, t) => heavierTier(best, t.tier), "unweighed");
+		return {
+			lectureId: l.id,
+			label: lectureLabel(l),
+			title: l.title,
+			...(l.n !== undefined ? { n: l.n } : {}),
+			...(l.date ? { date: l.date } : {}),
+			classAt: posIdx === i,
+			classCovered: posIdx >= 0 && i <= posIdx,
+			topics,
+			counts,
+			tier,
+			sessions: filed.get(l.id) ?? [],
+			...(l.topics.trim() ? { topicsText: l.topics.trim() } : {}),
+			materialIds: [...l.materialIds],
+		};
+	});
+	const placed = new Set(input.lectures.flatMap((l) => l.skillIds));
+	const otherTopics = input.topics.filter((t) => !placed.has(t.id)).map((t) => topicRow(t, input.classHasWeights));
+	return { lectures, other: { topics: otherTopics, sessions: otherSessions } };
+}
+
+/** The walk's topics: a lecture's topics that are not got yet, in lecture order, skipped ones left out (locked ones kept:
+ *  prerequisites are advice). Pure. */
+export function walkTopics(l: Pick<LectureProgress, "topics">): string[] {
+	return l.topics.filter((t) => !t.skipped && t.status !== "got").map((t) => t.skillId);
+}
+
+/** "Practice this lecture": the lecture's topics learned or shown (got or shaky), skipped ones left out. Pure. */
+export function lecturePracticeTopics(l: Pick<LectureProgress, "topics">): string[] {
+	return l.topics.filter((t) => !t.skipped && t.status !== "not_yet").map((t) => t.skillId);
+}
+
+export interface StudyFocusInput {
+	progress: LecturesProgressView;
+	/** The next dated assessment (core/assessments.ts nextAssessment, in the learner's time zone) and the days to it. */
+	next?: (Pick<Assessment, "id" | "title" | "skillIds" | "allSkills"> & { date: string }) | undefined;
+	daysLeft?: number;
+	classHasWeights: boolean;
+	/** For startFor: the class's skills in order with learned and prerequisites, and what can start now. */
+	skills: ReadonlyArray<{ id: string; learned: boolean; requires: readonly string[] }>;
+	startable: ReadonlySet<string>;
+}
+
+/** Is the class in exam mode, and on which test: the next dated test is at most EXAM_MODE_DAYS away and its scope is
+ *  mapped. `unmapped` when it is near but maps nothing. Pure. */
+export function examModeOf(next: StudyFocusInput["next"], daysLeft: number | undefined): { scope: "all" | Set<string> } | { unmapped: true } | null {
+	if (!next || daysLeft === undefined || daysLeft < 0 || daysLeft > EXAM_MODE_DAYS) return null;
+	const scope = assessmentScope(next);
+	if (scope.kind === "unmapped") return { unmapped: true };
+	return { scope: scope.kind === "all" ? "all" : new Set(scope.skillIds) };
+}
+
+/**
+ * WHAT TO STUDY NEXT (StudyFocusView). Exam mode when the next dated test is ≤ EXAM_MODE_DAYS away and its scope is mapped;
+ * else lectures mode. Heaviest gaps: examined (weight > 0; no entry = the default) topics not got and not skipped, sorted
+ * (exam mode: on the test first) → own weight, heaviest first → shaky before not yet → lecture order (unplaced last);
+ * at most HEAVIEST_GAPS_MAX. Continue: lectures mode, the first lecture with a topic not got (walk it); exam mode, the top
+ * gap on the test (started through its first startable prerequisite when it cannot start), else as in lectures mode. Pure.
+ */
+export function studyFocus(input: StudyFocusInput): StudyFocusView {
+	const { progress } = input;
+	const exam = examModeOf(input.next, input.daysLeft);
+	const inScope = (id: string) => !!exam && "scope" in exam && (exam.scope === "all" || exam.scope.has(id));
+	// every topic once, in lecture order (the earliest lecture that teaches it), then the unplaced ones
+	const seen = new Set<string>();
+	const ordered: Array<{ t: TopicProgress; lecture?: LectureProgress }> = [];
+	for (const l of progress.lectures) for (const t of l.topics) if (!seen.has(t.skillId)) (seen.add(t.skillId), ordered.push({ t, lecture: l }));
+	for (const t of progress.other.topics) if (!seen.has(t.skillId)) (seen.add(t.skillId), ordered.push({ t }));
+	const gaps = ordered
+		.map((x, i) => ({ ...x, i, w: x.t.weight ?? DEFAULT_WEIGHT }))
+		.filter((x) => !x.t.skipped && x.t.status !== "got" && x.w > 0)
+		.sort((a, b) => Number(inScope(b.t.skillId)) - Number(inScope(a.t.skillId)) || b.w - a.w || (a.t.status === "shaky" ? 0 : 1) - (b.t.status === "shaky" ? 0 : 1) || a.i - b.i);
+	const heaviestGaps: HeavyGap[] = gaps.slice(0, HEAVIEST_GAPS_MAX).map((x) => ({
+		skillId: x.t.skillId,
+		name: x.t.name,
+		status: x.t.status as Exclude<TopicStatus, "got">,
+		weight: x.w as SkillWeightValue,
+		tier: weightTier(x.t.weight, input.classHasWeights),
+		...(x.lecture ? { lectureId: x.lecture.lectureId, lectureLabel: x.lecture.label } : {}),
+		onNextTest: inScope(x.t.skillId),
+	}));
+	const lectureOf = new Map(ordered.filter((x) => x.lecture).map((x) => [x.t.skillId, x.lecture!]));
+	const nameOf = new Map(ordered.map((x) => [x.t.skillId, x.t.name]));
+	const lectureContinue = (): StudyFocusView["continue"] => {
+		for (const l of progress.lectures) {
+			const first = walkTopics(l)[0];
+			if (first) return { kind: "lecture", lectureId: l.lectureId, label: l.label, skillId: first };
+		}
+		const loose = progress.other.topics.find((t) => !t.skipped && t.status !== "got");
+		return loose ? { kind: "skill", skillId: loose.skillId, name: loose.name } : null;
+	};
+	let cont: StudyFocusView["continue"] = null;
+	if (exam && "scope" in exam) {
+		const top = gaps.find((x) => inScope(x.t.skillId));
+		if (top) {
+			const id = top.t.status === "shaky" ? top.t.skillId : (startFor(top.t.skillId, input) ?? top.t.skillId);
+			const l = lectureOf.get(id);
+			cont = { kind: "skill", skillId: id, name: nameOf.get(id) ?? id, ...(l ? { lectureId: l.lectureId } : {}) };
+		}
+	}
+	cont ??= lectureContinue();
+	const near = exam && "scope" in exam;
+	return {
+		mode: near ? "exam" : "lectures",
+		...(near && input.next ? { assessmentId: input.next.id, assessmentTitle: input.next.title, daysLeft: input.daysLeft } : {}),
+		continue: cont,
+		heaviestGaps,
+		weighed: input.classHasWeights,
+		...(exam && "unmapped" in exam && input.next && input.daysLeft !== undefined ? { unmappedTest: { assessmentId: input.next.id, title: input.next.title, daysLeft: input.daysLeft } } : {}),
+	};
+}
+
+/**
+ * Practice weighting (owner, 2026-12-11): heavier topics get more reps. The set is interleaved (practice that mixes skills
+ * holds better than a block) but biased: a smooth weighted round-robin over the tiers (heavy 3 : medium 2 : light 1 :
+ * not examined 1), so heavy skills come first and recur most often in the order; shaky skills lead their tier. Within a
+ * tier the order is shuffled by `random` (deterministic with a seeded one). An unweighed class: a plain shuffle with shaky
+ * first. Every skill appears exactly once (the session decides reps; nothing is dropped). Pure given `random`.
+ */
+export function weightedPracticeOrder(
+	ids: readonly string[],
+	tierOf: (id: string) => WeightTier,
+	statusOf: (id: string) => TopicStatus | undefined,
+	random: () => number = Math.random,
+): string[] {
+	const shuffle = (list: string[]) => {
+		for (let i = list.length - 1; i > 0; i--) {
+			const j = Math.floor(random() * (i + 1));
+			[list[i], list[j]] = [list[j]!, list[i]!];
+		}
+		return list;
+	};
+	const shakyFirst = (list: string[]) => [...shuffle(list.filter((id) => statusOf(id) === "shaky")), ...shuffle(list.filter((id) => statusOf(id) !== "shaky"))];
+	const unique = [...new Set(ids)];
+	const tiers: WeightTier[] = ["heavy", "medium", "light", "not_examined", "unweighed"];
+	const share: Record<WeightTier, number> = { heavy: 3, medium: 2, light: 1, not_examined: 1, unweighed: 1 };
+	const queues = tiers.map((tier) => ({ tier, q: shakyFirst(unique.filter((id) => tierOf(id) === tier)), credit: 0 })).filter((x) => x.q.length > 0);
+	if (queues.length <= 1) return queues[0]?.q ?? [];
+	const out: string[] = [];
+	while (queues.some((x) => x.q.length > 0)) {
+		const live = queues.filter((x) => x.q.length > 0);
+		const total = live.reduce((n, x) => n + share[x.tier], 0);
+		for (const x of live) x.credit += share[x.tier];
+		// the largest credit wins; ties go to the heavier tier (queues are in tier order)
+		const pick = live.reduce((best, x) => (x.credit > best.credit ? x : best));
+		pick.credit -= total;
+		out.push(pick.q.shift()!);
+	}
+	return out;
 }

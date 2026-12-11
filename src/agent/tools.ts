@@ -502,6 +502,9 @@ export interface TeacherToolContext extends PlanToolContext {
 		vocabulary?: LessonVocabulary;
 		/** The skill's required depth, read live (CR1 review fix 4): stamped on the final problem when it is posed. */
 		depth?: () => Depth | undefined;
+		/** Lectures first (2026-12-11): a lecture walk's topics (`skill` is its current one): each finish is graded for the
+		 *  topic it names. */
+		walkSkills?: ReadonlyArray<{ id: string; name: string }>;
 	};
 }
 

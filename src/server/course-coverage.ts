@@ -555,18 +555,19 @@ function sessionVocabularyOf(course: CourseRecord, chatId: string, skill: { id: 
 /** The lesson result's coverage line, as recorded by the lesson's clean finish (fixed as of the end of that lesson;
  *  later lessons never change it). Undefined when the finish recorded none (no coverage, no listed core term, or a
  *  lesson finished before this was recorded). */
-export function lessonCoverage(messages: readonly LhMessage[], language: LessonLanguage): LessonResult["coverage"] | undefined {
+export function lessonCoverage(messages: readonly LhMessage[], language: LessonLanguage, callId?: string): LessonResult["coverage"] | undefined {
 	try {
-		return lessonCoverageOf(messages, language);
+		return lessonCoverageOf(messages, language, callId);
 	} catch {
 		return undefined;
 	}
 }
 
-function lessonCoverageOf(messages: readonly LhMessage[], language: LessonLanguage): LessonResult["coverage"] | undefined {
-	const finish = sessionFinishOf(messages);
-	if (!finish?.callId) return undefined;
-	const result = messages.find((m) => (m as { role?: string }).role === "toolResult" && (m as ToolResultMessage).toolCallId === finish.callId && !(m as ToolResultMessage).isError) as ToolResultMessage | undefined;
+/** `callId`: one topic's finish in a lecture walk (lectures first, 2026-12-11); absent: the session's finish. */
+function lessonCoverageOf(messages: readonly LhMessage[], language: LessonLanguage, callId?: string): LessonResult["coverage"] | undefined {
+	const finishCall = callId ?? sessionFinishOf(messages)?.callId;
+	if (!finishCall) return undefined;
+	const result = messages.find((m) => (m as { role?: string }).role === "toolResult" && (m as ToolResultMessage).toolCallId === finishCall && !(m as ToolResultMessage).isError) as ToolResultMessage | undefined;
 	const c = (result?.details as { coverage?: { total?: unknown; covered?: unknown; left?: unknown } } | null | undefined)?.coverage;
 	if (!c || typeof c !== "object" || typeof c.total !== "number" || typeof c.covered !== "number" || !Array.isArray(c.left)) return undefined;
 	return { total: c.total, covered: c.covered, left: c.left.filter((x): x is string => typeof x === "string"), language };

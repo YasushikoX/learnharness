@@ -66,7 +66,7 @@ import { pendingQuestionAt, seenTextsOfView, type PendingQuestionAt, type SeenRe
 import type { LhMessage } from "./native-messages.ts";
 import type { QuestionAnswerData } from "./question-core.ts";
 import { normalizeConceptIds, normalizeQuestionLevel, QUESTION_LEVELS, type QuestionLevel } from "./question-quality.ts";
-import { FINISH_LESSON_TOOL, sessionFinishOf, VOCABULARY_REFUSAL_HEAD } from "./course-session.ts";
+import { FINISH_LESSON_TOOL, sessionFinishOf, sinceLastLessonFinish, VOCABULARY_REFUSAL_HEAD, walkStampOf } from "./course-session.ts";
 import { projectView, type LhViewMessage, type LhViewPart } from "./view.ts";
 
 // ─── what the learner saw ───────────────────────────────────────────────────
@@ -418,6 +418,18 @@ export function checksOf(messages: readonly LhMessage[], opts: { view?: readonly
 
 /** The ids `finish_lesson` deferred in a lesson that finished (its clean call); [] otherwise. Pure. */
 export function deferredOf(messages: readonly LhMessage[]): string[] {
+	// lectures first (2026-12-11): a lecture walk defers per topic, at each topic's own finish
+	const walkCalls = walkFinishCallIds(messages);
+	if (walkCalls.size > 0) {
+		const out = new Set<string>();
+		for (const m of messages) {
+			if ((m as { role?: string }).role !== "assistant") continue;
+			for (const b of (m as unknown as { content: Array<{ type: string; id?: string; arguments?: unknown }> }).content) {
+				if (b.type === "toolCall" && b.id && walkCalls.has(b.id)) for (const id of deferredIdsOf((b.arguments as { deferred?: unknown } | undefined)?.deferred)) out.add(id);
+			}
+		}
+		return [...out];
+	}
 	const finish = sessionFinishOf(messages);
 	if (!finish?.callId) return [];
 	for (const m of messages) {
@@ -427,6 +439,16 @@ export function deferredOf(messages: readonly LhMessage[]): string[] {
 		}
 	}
 	return [];
+}
+
+/** The clean finish_lesson calls that finished one topic of a lecture walk (core/course-session.ts walkStampOf). */
+function walkFinishCallIds(messages: readonly LhMessage[]): Set<string> {
+	const out = new Set<string>();
+	for (const m of messages) {
+		const r = m as { role?: string; toolName?: string; isError?: boolean; toolCallId?: string; details?: unknown };
+		if (r.role === "toolResult" && r.toolName === FINISH_LESSON_TOOL && !r.isError && r.toolCallId && walkStampOf(r.details)) out.add(r.toolCallId);
+	}
+	return out;
 }
 
 /** The ids of a `deferred` argument ([{ id, why }]) that carry a reason; [] when absent (the field is optional). A
@@ -773,9 +795,10 @@ export function vocabularyRefusalText(missing: ReadonlyArray<{ key: string; name
 	);
 }
 
-/** Did this lesson's transcript already get the vocabulary refusal? (It fires once per lesson at most.) */
+/** Did this lesson's transcript already get the vocabulary refusal? (It fires once per lesson at most; in a lecture walk,
+ *  once per topic: only what came after the last topic's finish counts, core/course-session.ts sinceLastLessonFinish.) */
 export function vocabularyRefusedBefore(messages: readonly unknown[]): boolean {
-	return messages.some((m) => {
+	return sinceLastLessonFinish(messages).some((m) => {
 		const r = m as { role?: string; toolName?: string; isError?: boolean; content?: unknown };
 		if (r.role !== "toolResult" || r.toolName !== FINISH_LESSON_TOOL || !r.isError || !Array.isArray(r.content)) return false;
 		return (r.content as Array<{ type?: string; text?: unknown }>).some((b) => b.type === "text" && typeof b.text === "string" && b.text.includes(VOCABULARY_REFUSAL_HEAD));
@@ -792,6 +815,9 @@ export interface LessonVocabulary {
 	refuse?: boolean;
 	/** The keys introduced given this lesson's messages and every other session of the class. */
 	introduced: (messages: readonly LhMessage[]) => ReadonlySet<string>;
+	/** Lectures first (2026-12-11): the skill this obligation is for (a lecture walk's current topic). A finish_lesson
+	 *  naming another topic is not checked against it. Absent: every finish is (a one-skill lesson). */
+	skillId?: string;
 }
 
 /** The items a `finish_lesson` call would leave behind unnamed, or null when it may go through: nothing owed, every
@@ -799,6 +825,9 @@ export interface LessonVocabulary {
  *  `introduced`. `messages`: what the learner had seen when the call was made (core/learner-seen.ts messagesSeenAtFinish). */
 export function finishVocabularyProblem(lesson: LessonVocabulary | undefined, messages: readonly LhMessage[], args: unknown): Array<{ key: string; name: string }> | null {
 	if (!lesson || lesson.items.length === 0) return null;
+	// a lecture walk's finish of another topic than the one this obligation is for: not this check's to refuse
+	const topic = (args as { skillId?: unknown } | null | undefined)?.skillId;
+	if (lesson.skillId !== undefined && typeof topic === "string" && topic !== lesson.skillId) return null;
 	if (vocabularyRefusedBefore(messages)) return null;
 	const deferred = new Set(deferredIdsOf((args as { deferred?: unknown } | null | undefined)?.deferred));
 	const introduced = lesson.introduced(messages);

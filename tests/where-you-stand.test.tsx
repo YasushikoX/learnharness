@@ -566,7 +566,8 @@ describe("Next up follows the gaps", () => {
 		assert.deepEqual(before, [a, c, d], "topological, before any lecture");
 		lectures.createLecture(courseId, { n: 1, date: inDays(-7), skillIds: [d] });
 		lectures.createLecture(courseId, { n: 2, date: inDays(14), skillIds: [c] });
-		assert.deepEqual(courses.courseView(courseId)!.nextUp, [d, a, c], "lecture 1 (covered) teaches d");
+		// lectures first (2026-12-11): the lecture timeline's order; a skill no lecture teaches comes after the lectures
+		assert.deepEqual(courses.courseView(courseId)!.nextUp, [d, c, a], "lecture 1 (covered) teaches d, lecture 2 c; a is in no lecture");
 		assess.createAssessment(courseId, { kind: "quiz", title: "Quiz 3", date: inDays(20) });
 		const view = courses.courseView(courseId)!;
 		assert.deepEqual(view.nextUp, [d, c, a], "the quiz (no skills of its own) needs the lectures before it: d and c");

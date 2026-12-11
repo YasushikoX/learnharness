@@ -45,11 +45,18 @@ import {
 } from "../core/exam-plan.ts";
 import { approveDraft, draftProblems, type DraftCheckContext } from "../core/course-draft.ts";
 import {
+	COURSE_MODE_LABEL,
 	finishSummaryOf,
+	isTopicWalk,
+	lessonFinishesOf,
+	lessonNotesOf,
+	walkProgressOf,
 	courseFirstMessage,
 	coursePromptSection,
 	courseSessionTitle,
 	newCourseContextMessage,
+	type CourseSectionGrounding,
+	type SessionLecture,
 	type SessionSkill,
 } from "../core/course-session.ts";
 import { chainsForSelection, formatChainLine } from "../core/chains.ts";
@@ -113,7 +120,21 @@ import { resolveConditions, resolveDepth, type Depth, type ExamConditions, type 
 import { sanitizeExamConditions, sanitizeSkillDepths, withJobConditions, withJobDepths } from "../core/depth-data.ts";
 import { emit } from "../core/events.ts";
 import { removeCourseLectureNotes } from "./lecture-notes.ts";
-import { lectureToday, sanitizeClassPosition, standingGaps, startInOrder, whereYouStand } from "../core/lectures.ts";
+import { classPositionOf, lectureToday, sanitizeClassPosition, standingGaps, startFor, startInOrder, whereYouStand, type LectureView, type StandingInput } from "../core/lectures.ts";
+import {
+	lecturePracticeTopics,
+	lectureProgress,
+	studyFocus,
+	topicStatus,
+	walkTopics,
+	weightedPracticeOrder,
+	weightTier,
+	type LecturesProgressView,
+	type StudyFocusView,
+	type TopicInput,
+	type TopicStatus,
+	type WeightTier,
+} from "../core/lecture-progress.ts";
 import { abortLectureLinking, classLectures, lectureFiles, lectureLinking, maybeLinkLectures } from "./lectures.ts";
 import { skillSourcesOf } from "../core/depth-prompts.ts";
 import { listMaterials, materialsBeingRead, removeMaterial, waitForMaterials } from "./materials.ts";
@@ -158,6 +179,9 @@ interface ChatCourseEvidence {
 	readonly link: ChatCourseLink;
 	readonly events: readonly SkillEvent[];
 	readonly note: LessonNote | null;
+	/** Lectures first (2026-12-11): each finished skill's note (a lecture walk leaves one per topic; a one-skill lesson,
+	 *  `note` on its skills). */
+	readonly notes: ReadonlyArray<{ readonly skillIds: readonly string[]; readonly note: LessonNote }>;
 	readonly problems: readonly ConcludedProblem[];
 	readonly concludeCalls: ReadonlyArray<{ readonly callId: string; readonly at: number }>;
 }
@@ -178,7 +202,8 @@ interface EvidenceCacheState {
 
 /** Bump whenever `extractChatCourseEvidence` or `ChatCourseEvidence` changes so dev hot reloads never serve stale cached extractions. */
 // 2: class redesign phase 1, events carry `depth`
-export const COURSE_EVIDENCE_CACHE_VERSION = 2;
+// 3: lectures first, a lecture walk's per-topic finishes and notes
+export const COURSE_EVIDENCE_CACHE_VERSION = 3;
 export const COURSE_EVIDENCE_CACHE_KEY = Symbol.for(`lh.courseEvidenceCache.v${COURSE_EVIDENCE_CACHE_VERSION}`);
 /** Minimum LRU capacity even for small data directories. */
 export const COURSE_EVIDENCE_CACHE_FLOOR = 1_000;
@@ -266,6 +291,7 @@ function extractChatCourseEvidence(chat: ChatRecord | null): ChatCourseEvidence 
 	const problems = link.mode === "practice" || link.mode === "review" || link.mode === "check" ? concludedProblemsOf(chat.messages, chat.id) : [];
 	const rawNote = link.mode === "learn" ? finishSummaryOf(chat.messages) : null;
 	const note = rawNote ? { summary: rawNote.summary, at: rawNote.at, chatId: chat.id } : null;
+	const notes = link.mode === "learn" ? lessonNotesOf(chat.messages, link).map((n) => ({ skillIds: n.skillIds, note: { summary: n.summary, at: n.at, chatId: chat.id } })) : [];
 	const concludeCalls: Array<{ callId: string; at: number }> = [];
 	// an Ask conversation (2026-11-25) concludes nothing, whatever its transcript holds
 	if (link.mode !== "learn" && link.mode !== "placement" && link.mode !== "ask") {
@@ -283,7 +309,7 @@ function extractChatCourseEvidence(chat: ChatRecord | null): ChatCourseEvidence 
 			}
 		}
 	}
-	return { link, events, note, problems, concludeCalls };
+	return { link, events, note, notes, problems, concludeCalls };
 }
 
 /** Read one chat's derived course evidence, reusing the cached extraction while the file's mtime, size, and inode match. */
@@ -345,15 +371,17 @@ function courseEvidence(): { byCourse: Map<string, SkillEvent[]>; notes: Map<str
 		const ev = chatCourseEvidence(summary.id);
 		// an Ask conversation is never evidence: it does not even open an (empty) entry for its course
 		if (!ev || ev.link.mode === "ask") continue;
-		const { link, events, note, problems: chatProblems } = ev;
+		const { link, events, notes: chatNotes, problems: chatProblems } = ev;
 		byCourse.set(link.courseId, [...(byCourse.get(link.courseId) ?? []), ...events]);
 		if (link.mode === "practice" || link.mode === "review" || link.mode === "check") {
 			problems.set(link.courseId, [...(problems.get(link.courseId) ?? []), ...chatProblems]);
 		}
-		if (link.mode !== "learn" || !note) continue;
-		for (const skillId of link.skillIds) {
-			const held = notes.get(skillId);
-			if (!held || held.at < note.at) notes.set(skillId, { ...note });
+		if (link.mode !== "learn") continue;
+		for (const { skillIds, note } of chatNotes) {
+			for (const skillId of skillIds) {
+				const held = notes.get(skillId);
+				if (!held || held.at < note.at) notes.set(skillId, { ...note });
+			}
 		}
 	}
 	const chatsPrefix = PATHS.chats.endsWith(path.sep) ? PATHS.chats : `${PATHS.chats}${path.sep}`;
@@ -609,7 +637,142 @@ function standingOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): 
 	return { ...standing, linking: lectureLinking(course.id), ...(course.lecturesLinkError ? { linkError: course.lecturesLinkError } : {}), files };
 }
 
-function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): { plan: CoursePlan; nextUp: string[]; notExamined: string[]; priority: Map<string, number>; standing: CourseStandingView | null } {
+// ─── lectures first (2026-12-11, core/lecture-progress.ts) ──────────────────
+
+/** A class's lecture timeline with per-topic progress, what to study next, and the per-skill reads sessions use. */
+interface LectureFocus {
+	lectures: LectureView[];
+	progress: LecturesProgressView;
+	focus: StudyFocusView;
+	/** Each class skill's tier and status (absent: not a skill of the class). */
+	tierOf: (id: string) => WeightTier;
+	statusOf: (id: string) => TopicStatus | undefined;
+}
+
+/** The course view's session rows (newest first), with the lecture they are filed under and their skills. */
+function courseSessionRows(courseId: string): CourseView["sessions"] {
+	return stores.chatStore
+		.listChats()
+		.filter((c) => c.course?.courseId === courseId)
+		.map((c) => ({
+			id: c.id,
+			title: c.title,
+			mode: c.course!.mode,
+			updatedAt: c.updatedAt,
+			// listChats already folded this (sessionFinishOf over the record) while it had the
+			// record open — re-reading the chat file here only to ask again cost a full parse.
+			...(c.finished ? { finished: true } : {}),
+			...(c.course!.lectureId ? { lectureId: c.course!.lectureId } : {}),
+			...(c.course!.lectureWalk ? { lectureWalk: true } : {}),
+			...(Array.isArray(c.course!.skillIds) && c.course!.skillIds.length > 0 ? { skillIds: [...c.course!.skillIds] } : {}),
+		}));
+}
+
+/** THE class's lecture focus (core/lecture-progress.ts lectureProgress + studyFocus) from its partition and evidence. */
+function lectureFocusOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext, lectures: LectureView[] = classLectures(course), sessions?: CourseView["sessions"]): LectureFocus {
+	const weights = sanitizeWeights(course.skillWeights);
+	const classHasWeights = weights !== undefined;
+	const skipped = skippedSkills(course.skillFocus);
+	const classDepths = sessionDepthsOf(course, p.order, undefined);
+	const shown = depthsShownOf(ctx);
+	const missed = new Set(openMisses(ctx.problems.get(course.id) ?? []).flatMap((m) => m.skills));
+	const last = new Map<string, number>();
+	for (const e of ctx.byCourse.get(course.id) ?? []) last.set(e.skillId, Math.max(last.get(e.skillId) ?? 0, e.at));
+	const locked = new Set(p.locked);
+	const topics: TopicInput[] = p.order
+		.filter((id) => ctx.skills.has(id))
+		.map((id) => {
+			const s = p.states.get(id);
+			const stance = ctx.selfReports.get(id)?.stance;
+			return {
+				id,
+				name: ctx.skills.get(id)!.name,
+				learned: s?.learned ?? false,
+				needsReview: s?.needsReview ?? false,
+				...(s?.fading ? { fading: true } : {}),
+				...((d) => (d ? { depthShown: d } : {}))(shown.get(id)),
+				...(stance ? { selfReport: stance } : {}),
+				...(missed.has(id) ? { openMiss: true } : {}),
+				...(weights?.[id] ? { weight: weights[id]!.w } : {}),
+				...((d) => (d ? { depthNeeded: d.depth } : {}))(classDepths.get(id)),
+				...(locked.has(id) ? { locked: true } : {}),
+				...(skipped.has(id) ? { skipped: true } : {}),
+				...(last.has(id) ? { lastStudied: new Date(last.get(id)!).toISOString() } : {}),
+			};
+		});
+	const position = classPositionOf(lectures, sanitizeClassPosition(course.classPosition), lectureToday(ctx.now, ctx.timeZone));
+	const progress = lectureProgress({ lectures, position, topics, classHasWeights, sessions: sessions ?? courseSessionRows(course.id) });
+	const next = nextAssessment(courseAssessments(course), ctx.now, ctx.timeZone);
+	const focus = studyFocus({
+		progress,
+		...(next ? { next, daysLeft: daysUntil(next.date, ctx.now, ctx.timeZone) } : {}),
+		classHasWeights,
+		skills: p.order.map((id) => ({ id, learned: p.states.get(id)?.learned ?? false, requires: ctx.skills.get(id)?.requires ?? [] })),
+		startable: new Set(p.nextUp),
+	});
+	const byId = new Map(topics.map((t) => [t.id, t]));
+	return {
+		lectures,
+		progress,
+		focus,
+		tierOf: (id) => weightTier(weights?.[id]?.w, classHasWeights),
+		statusOf: (id) => ((t) => (t ? topicStatus(t, t.depthNeeded) : undefined))(byId.get(id)),
+	};
+}
+
+/** The lecture a session is filed under, as its course section reads it (core/course-session.ts SessionLecture): its
+ *  files with names, every topic with status and tier, the walk flag and, in a walk, the topics finished so far.
+ *  Undefined when the lecture is gone (removed since the session started). */
+function sessionLectureOf(course: CourseRecord, lf: LectureFocus, lectureId: string, walk: boolean, done?: readonly string[]): SessionLecture | undefined {
+	const l = lf.progress.lectures.find((x) => x.lectureId === lectureId);
+	if (!l) return undefined;
+	const names = new Map(stores.materialStore.list(course.id).map((m) => [m.id, m.name]));
+	return {
+		id: l.lectureId,
+		label: l.label,
+		title: l.title,
+		...(l.date ? { date: l.date } : {}),
+		...(l.topicsText ? { topicsText: l.topicsText } : {}),
+		files: l.materialIds.filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id)! })),
+		topics: l.topics.filter((t) => !t.skipped).map((t) => ({ skillId: t.skillId, name: t.name, status: t.status, ...(t.tier !== "unweighed" ? { tier: t.tier } : {}) })),
+		walk,
+		...(walk && done ? { done: [...done] } : {}),
+	};
+}
+
+/** Next up's steering (core/exam-plan.ts orderNextUp `steer`) from the lecture focus: exam mode = the test's gaps (and the
+ *  startable prerequisites they start through) heaviest first, then lecture order; lectures mode = lecture order. A
+ *  class with no linked lecture topics and no exam mode keeps the old order (undefined). */
+function nextUpSteer(course: CourseRecord, p: SkillPartition, lf: LectureFocus, startInput: Pick<StandingInput, "skills" | "startable">): NonNullable<Parameters<typeof orderNextUp>[2]>["steer"] {
+	const learned = (id: string) => p.states.get(id)?.learned ?? false;
+	const lectureRank = new Map<string, number>();
+	lf.progress.lectures.forEach((l, i) => l.topics.forEach((t) => (lectureRank.has(t.skillId) ? undefined : lectureRank.set(t.skillId, i))));
+	// a startable prerequisite rides with the earliest gap it opens the way to
+	for (const [g, r] of [...lectureRank]) {
+		if (learned(g)) continue;
+		const s = startFor(g, startInput);
+		if (s && s !== g) lectureRank.set(s, Math.min(lectureRank.get(s) ?? Number.MAX_SAFE_INTEGER, r));
+	}
+	if (lf.focus.mode === "exam") {
+		const test = courseAssessments(course).find((a) => a.id === lf.focus.assessmentId);
+		const weights = sanitizeWeights(course.skillWeights);
+		const scope = new Set<string>();
+		const gapWeight = new Map<string, number>();
+		for (const g of p.order) {
+			if (learned(g) || !test || !assessmentCovers(test, g)) continue;
+			const w = weightOf(weights, g);
+			for (const s of [g, startFor(g, startInput)]) {
+				if (!s) continue;
+				scope.add(s);
+				gapWeight.set(s, Math.max(gapWeight.get(s) ?? 0, w));
+			}
+		}
+		return { mode: "exam", lectureRank, scope, gapWeight };
+	}
+	return lf.progress.lectures.some((l) => l.topics.length > 0) ? { mode: "lectures", lectureRank } : undefined;
+}
+
+function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): { plan: CoursePlan; nextUp: string[]; notExamined: string[]; priority: Map<string, number>; standing: CourseStandingView | null; lectureFocus: LectureFocus } {
 	const weights = sanitizeWeights(course.skillWeights);
 	const priority = priorities(p.order, (id) => ctx.skills.get(id)?.requires ?? [], weights);
 	// WP8: the next dated assessment's skills come first; a skill the learner said they do not get leads its peers
@@ -624,7 +787,10 @@ function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): 
 	const startInput = { skills: p.order.map((id) => ({ id, learned: p.states.get(id)?.learned ?? false, requires: ctx.skills.get(id)?.requires ?? [] })), startable: new Set(p.nextUp) };
 	const gaps = standingGaps(standing, startInput);
 	const focus = standing?.next?.needs ? gaps.needs : focusSkills(assessments, ctx.now, ctx.timeZone);
-	const ordered = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered });
+	// lectures first (2026-12-11): lecture order, or the test's heaviest gaps first within EXAM_MODE_DAYS of it
+	const lectureFocus = lectureFocusOf(course, p, ctx, standing?.lectures ?? classLectures(course));
+	const steer = nextUpSteer(course, p, lectureFocus, startInput);
+	const ordered = orderNextUp(p.nextUp, priority, { focus, needsWork: ctx.needsWork, covered: gaps.covered, ...(steer ? { steer } : {}) });
 	// WP11: the skills the learner asked to focus on go first
 	const focused = focusedSkills(course.skillFocus);
 	// (a focused skill the exams never use comes back from "not examined": the learner asked for it)
@@ -659,7 +825,7 @@ function examPlanOf(course: CourseRecord, p: SkillPartition, ctx: ReadContext): 
 		reviewBatch: Math.min(p.review.length, REVIEW_SESSION_SIZE),
 		lessons,
 	};
-	return { plan, nextUp, notExamined, priority, standing };
+	return { plan, nextUp, notExamined, priority, standing, lectureFocus };
 }
 
 /** The review pick's ranking for a course with an upcoming exam (core/exam-plan.ts examReviewScore); undefined without one,
@@ -775,18 +941,7 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 			}),
 		};
 	});
-	const sessions = stores.chatStore
-		.listChats()
-		.filter((c) => c.course?.courseId === courseId)
-		.map((c) => ({
-			id: c.id,
-			title: c.title,
-			mode: c.course!.mode,
-			updatedAt: c.updatedAt,
-			// listChats already folded this (sessionFinishOf over the record) while it had the
-			// record open — re-reading the chat file here only to ask again cost a full parse.
-			...(c.finished ? { finished: true } : {}),
-		}));
+	const sessions = courseSessionRows(courseId);
 	const reused: CourseView["reused"] = {};
 	for (const d of course.draft?.skills ?? []) {
 		const existing = d.reuse ? ctx.skills.get(d.reuse) : undefined;
@@ -813,6 +968,9 @@ export function courseView(courseId: string, opts: CourseReadOptions = {}): Cour
 		upcoming: upcomingView(course, ctx.now, ctx.timeZone),
 		// WP9: the lectures, the class's position and where the learner stands
 		...(exam.standing ? { standing: exam.standing } : {}),
+		// lectures first (2026-12-11): the timeline with per-topic progress and sessions, and what to study next
+		...(exam.lectureFocus.progress.lectures.length > 0 ? { lecturesProgress: exam.lectureFocus.progress } : {}),
+		...(course.skills.length > 0 ? { studyFocus: exam.lectureFocus.focus } : {}),
 	};
 }
 
@@ -1571,7 +1729,12 @@ export function lessonResult(chatId: string): LessonResult | null {
 	const link = ev?.link;
 	if (!ev || !link || link.mode !== "learn") return null;
 	const course = stores.courseStore.getCourse(link.courseId);
-	const skillId = link.skillIds[0];
+	// lectures first (2026-12-11): a lecture walk's card is about its most recently finished topic, and its next is the
+	// walk's next topic
+	const walk = isTopicWalk(link);
+	const messages = walk || course?.coverage ? (stores.chatStore.getChat(chatId)?.messages ?? []) : [];
+	const lastTopic = walk ? lessonFinishesOf(messages, link).at(-1) : undefined;
+	const skillId = lastTopic?.skillIds[0] ?? link.skillIds[0];
 	if (!course || !skillId) return null;
 	const ctx = readContext();
 	const skill = ctx.skills.get(skillId);
@@ -1579,18 +1742,19 @@ export function lessonResult(chatId: string): LessonResult | null {
 	const state = ctx.skillStates.get(skillId);
 	const p = partitionOf(course, ctx);
 	const { nextUp } = examPlanOf(course, p, ctx);
-	const next = nextUp.find((id) => id !== skillId);
+	const next = (walk ? walkProgressOf(messages, link).next : undefined) ?? nextUp.find((id) => id !== skillId);
+	const summary = walk ? (ev.notes.find((n) => n.skillIds.includes(skillId))?.note.summary ?? null) : (ev.note?.summary ?? null);
 	return {
 		courseId: course.id,
 		skill: { id: skillId, name: skill.name },
 		understanding: state ? understandingOf(state) : 0,
 		learned: state !== undefined,
 		reviewAt: state ? new Date(reviewAt(state)).toISOString() : null,
-		summary: ev.note?.summary ?? null,
+		summary,
 		next: next ? { id: next, name: ctx.skills.get(next)?.name ?? next } : null,
 		// what the lesson covered of the skill's core terms (WP5)
 		// (read from the clean finish's record; only a class with a vocabulary mapping has one, so others never read the chat)
-		...((c) => (c ? { coverage: c } : {}))(course.coverage ? lessonCoverage(stores.chatStore.getChat(chatId)?.messages ?? [], courseLanguage(course)) : undefined),
+		...((c) => (c ? { coverage: c } : {}))(course.coverage ? lessonCoverage(messages, courseLanguage(course), lastTopic?.callId) : undefined),
 	};
 }
 
@@ -1602,6 +1766,13 @@ export function shuffled<T>(ids: readonly T[], random: () => number = Math.rando
 		[out[i], out[j]] = [out[j]!, out[i]!];
 	}
 	return out;
+}
+
+/** A lecture walk's vocabulary listing: every topic's own listing, together (the keys are the class's items, so each
+ *  turn's current topic reads its own back out of them). Undefined when the class has no vocabulary mapping. */
+function walkListedVocabulary(course: CourseRecord, ids: readonly string[]): string[] | undefined {
+	const lists = ids.map((id) => listedVocabularyFor(course, id)).filter((l): l is string[] => l !== undefined);
+	return lists.length > 0 ? [...new Set(lists.flat())] : undefined;
 }
 
 /** Create a session from a course (docs/courses.md §4). The client sends
@@ -1620,9 +1791,17 @@ export function createCourseSession(
 	/** The learner's time zone (the request's X-LH-Time-Zone): which assessment is still upcoming today (class redesign
 	 *  phase 1, the session's target). Absent: the machine's. */
 	timeZone?: string,
+	/** Lectures first (2026-12-11): `lectureId` files the session under a live lecture of the class (any mode but the
+	 *  placement test and Ask); with no skill, Practice is "Practice this lecture" (its learned topics) and Review its due
+	 *  topics. `lectureWalk` (Learn only, with `lectureId`): "Study this lecture", one session over every topic not got yet,
+	 *  in lecture order. `random`: the practice order's shuffle (tests seed it). */
+	opts: { lectureId?: string; lectureWalk?: boolean; random?: () => number } = {},
 ): Result<{ id: string; title: string; prompt: string }> {
 	const course = stores.courseStore.getCourse(courseId);
 	if (!course) return { ok: false, status: 404, error: "Unknown course" };
+	if (opts.lectureWalk && mode !== "learn") return { ok: false, status: 400, error: "lectureWalk is only for Learn" };
+	if (opts.lectureWalk && opts.lectureId === undefined) return { ok: false, status: 400, error: "lectureWalk needs a lectureId" };
+	if (opts.lectureId !== undefined && (mode === "placement" || mode === "ask")) return { ok: false, status: 400, error: `A ${mode === "ask" ? "Short question" : "placement test"} is not filed under a lecture` };
 	// Ask (2026-11-25) needs no skill map: right after an upload the learner can ask about the PDF.
 	if (mode === "ask") return createAskSession(course, skillId, skillIds, retest);
 	if (course.skills.length === 0) return { ok: false, status: 409, error: "Approve the class's skill map first" };
@@ -1647,9 +1826,28 @@ export function createCourseSession(
 	}
 	// WP11 review 1, finding 10: the skills the learner asked to focus on come first in Practice all and in a review batch
 	const focused = focusedSkills(course.skillFocus);
+	// lectures first (2026-12-11): the lecture the session is filed under, and the tiers that bias a practice order
+	const lf = opts.lectureId !== undefined || mode === "practice" || mode === "review" ? lectureFocusOf(course, p, ctx) : undefined;
+	const lecture = opts.lectureId !== undefined ? lf?.progress.lectures.find((l) => l.lectureId === opts.lectureId) : undefined;
+	if (opts.lectureId !== undefined && !lecture) return { ok: false, status: 400, error: "That lecture is not in this class" };
+	const lectureName = lecture ? (lecture.title.startsWith(lecture.label) ? lecture.title : `${lecture.label}: ${lecture.title}`) : undefined;
+	const lectureTopics = new Set(lecture?.topics.map((t) => t.skillId) ?? []);
+	const notInLecture = (list: readonly string[]) => (lecture ? list.filter((id) => !lectureTopics.has(id)) : []);
+	if (lecture && skillId !== undefined && notInLecture([skillId]).length > 0) return { ok: false, status: 400, error: `${skippedNames([skillId])} is not a topic of ${lectureName}` };
+	if (lecture && chosen !== undefined && notInLecture(chosen).length > 0) return { ok: false, status: 400, error: `Not topics of ${lectureName}: ${skippedNames(notInLecture(chosen))}` };
+	// heavier topics first and most often in a mixed order; shaky ones lead their tier (core/lecture-progress.ts)
+	const weighted = (list: readonly string[]) => (lf ? weightedPracticeOrder(list, lf.tierOf, lf.statusOf, opts.random) : shuffled(list, opts.random));
 	let ids: string[];
 	switch (mode) {
 		case "learn":
+			if (opts.lectureWalk && lecture) {
+				// "Study this lecture": every topic not got yet, in lecture order; skipped ones out, locked ones in (advice only)
+				if (skillId !== undefined) return { ok: false, status: 400, error: "A lecture walk takes no skill: it walks the lecture's topics" };
+				if (lecture.topics.length === 0) return { ok: false, status: 409, error: `${lectureName} has no topics linked yet` };
+				ids = walkTopics(lecture);
+				if (ids.length === 0) return { ok: false, status: 409, error: `Everything in ${lecture.label} is done: practice or review it instead` };
+				break;
+			}
 			if (skillId === undefined) return { ok: false, status: 400, error: "Learn needs a skill" };
 			ids = [skillId];
 			break;
@@ -1657,13 +1855,25 @@ export function createCourseSession(
 			// "Practice all" practices what is learned but not known yet
 			// "Practice all" mixes its order (owner, 2026-11-13): practice that interleaves skills holds better than a block
 			// a chosen set (any learned or next-up skill) is mixed the same way
-			ids = chosen !== undefined ? shuffled(chosen) : skillId !== undefined ? [skillId] : focusedFirst(shuffled(p.learning), focused);
+			// lectures first: "Practice this lecture" = the lecture's learned or shaky topics, weighted the same way
+			if (lecture && chosen === undefined && skillId === undefined) {
+				ids = focusedFirst(weighted(lecturePracticeTopics(lecture)), focused);
+				if (ids.length === 0) return { ok: false, status: 409, error: `Nothing in ${lecture.label} is learned yet: study it first` };
+				break;
+			}
+			ids = chosen !== undefined ? shuffled(chosen, opts.random) : skillId !== undefined ? [skillId] : focusedFirst(weighted(p.learning), focused);
 			if (ids.length === 0) return { ok: false, status: 409, error: "Nothing to practice yet — finish a lesson first" };
 			break;
 		case "review":
 			// one session's worth: the weakest, the stalest, a morale skill;
 			// the rest stay due for the next session
-			ids = focusedReviewBatch(pickReviewSkills(p, undefined, examReviewScoreOf(course, p, ctx)), p.review, focused);
+			// lectures first: a lecture's review takes its due topics only
+			if (lecture) {
+				ids = focusedFirst(weighted(p.review.filter((id) => lectureTopics.has(id))), focused).slice(0, REVIEW_SESSION_SIZE);
+				if (ids.length === 0) return { ok: false, status: 409, error: `Nothing in ${lecture.label} needs review right now` };
+				break;
+			}
+			ids = focusedFirst(weighted(focusedReviewBatch(pickReviewSkills(p, undefined, examReviewScoreOf(course, p, ctx)), p.review, focused)), focused);
 			if (ids.length === 0) return { ok: false, status: 409, error: "Nothing needs review right now" };
 			break;
 		case "placement":
@@ -1705,19 +1915,36 @@ export function createCourseSession(
 			...(placementPriorities ? { priority: placementPriorities.get(id) } : {}),
 		};
 	});
+	// (a lecture walk: what its topics build on outside the walk)
 	const background =
-		mode === "learn" ? (ctx.skills.get(ids[0]!)?.requires ?? []).filter((r) => ctx.skills.has(r)).map((r) => sessionSkill(r, ctx)) : [];
+		mode === "learn" ? [...new Set(ids.flatMap((id) => ctx.skills.get(id)?.requires ?? []))].filter((r) => ctx.skills.has(r) && !idSet.has(r)).map((r) => sessionSkill(r, ctx)) : [];
 	const learnChats = learnChatsBySkill();
 	const propIds = [...new Set(ids.flatMap((id) => skillPropositionIds(ctx.skills.get(id)!, ctx, learnChats)))].slice(0, 64);
 	const byId = new Map(ctx.graph.nodes.map((n) => [n.id, n]));
 	const picked = propIds.map((id) => byId.get(id)!).filter(Boolean);
 	const chains = chainsForSelection(picked, ctx.graph.chains).map((c) => formatChainLine(c, Object.fromEntries(byId)));
 	// WP5: the vocabulary items this session is listed (and, for Learn, owes) are fixed now and stored with it
+	// (a lecture walk owes each topic's own, listed together: each turn reads the current topic's out of them)
+	const walk = mode === "learn" && opts.lectureWalk === true;
 	const vocabSkill = mode === "learn" || (mode === "practice" && ids.length === 1) ? ids[0] : undefined;
-	const listed = vocabSkill ? listedVocabularyFor(course, vocabSkill) : undefined;
+	const listed = walk ? walkListedVocabulary(course, ids) : vocabSkill ? listedVocabularyFor(course, vocabSkill) : undefined;
 	const frozenDepths = Object.fromEntries([...depths].map(([id, d]) => [id, d.depth]));
-	const link: ChatCourseLink = { courseId, mode, skillIds: ids, ...(retest ? { retest: true } : {}), ...(listed ? { vocabulary: listed } : {}), ...(depths.size > 0 ? { depths: frozenDepths } : {}) };
-	const title = courseSessionTitle(mode, course.title, skills, retest);
+	const link: ChatCourseLink = {
+		courseId,
+		mode,
+		skillIds: ids,
+		...(retest ? { retest: true } : {}),
+		...(listed ? { vocabulary: listed } : {}),
+		...(depths.size > 0 ? { depths: frozenDepths } : {}),
+		...(lecture ? { lectureId: lecture.lectureId } : {}),
+		...(walk ? { lectureWalk: true } : {}),
+	};
+	// "Lecture 5: Diagonalization" for a walk; a lecture's own practice or review says which lecture
+	const title = walk && lectureName
+		? lectureName
+		: lectureName && skillId === undefined && chosen === undefined && (mode === "practice" || mode === "review")
+			? `${COURSE_MODE_LABEL[mode]}: ${lectureName}`
+			: courseSessionTitle(mode, course.title, skills, retest);
 	// Learn and the placement test are conversation sessions (the teacher;
 	// the placement tester); practice and review are practice sessions.
 	const chat = stores.chatStore.createChat(title, mode === "learn" || mode === "placement" ? undefined : "practice", link);
@@ -1787,12 +2014,13 @@ export function courseDeletionImpact(chatIds: readonly string[]): CourseDeletion
 	for (const id of new Set(chatIds)) {
 		const ev = chatCourseEvidence(id);
 		if (!ev) continue;
-		const { link, events, note, problems } = ev;
-		if (events.length === 0 && !note && problems.length === 0) continue;
+		const { link, events, note, notes, problems } = ev;
+		if (events.length === 0 && !note && notes.length === 0 && problems.length === 0) continue;
 		sessions++;
 		byCourse.set(link.courseId, (byCourse.get(link.courseId) ?? 0) + 1);
 		for (const e of events) skills.add(e.skillId);
 		if (note) for (const s of link.skillIds) skills.add(s);
+		for (const n of notes) for (const s of n.skillIds) skills.add(s);
 		for (const p of problems) for (const s of p.skills) skills.add(s);
 	}
 	const courses = [...byCourse].map(([courseId, count]) => ({ id: courseId, title: stores.courseStore.getCourse(courseId)?.title ?? null, sessions: count }));
@@ -1852,8 +2080,15 @@ export function courseForTurn(
 	/** Class redesign phase 1: the session's required depth per skill, read live when called (liveSessionDepths): what
 	 *  finish_lesson and `problem` stamp on their results. Absent for the placement test. */
 	depths?: () => Record<string, Depth>;
+	/** Lectures first (2026-12-11): a lecture walk's topics in walk order (finish_lesson's `skillId`; the grader grades the
+	 *  topic a finish names). Absent for every other session. */
+	walkSkills?: Array<{ id: string; name: string }>;
+	/** Lectures first: the data the course section was built from (each skill's tier and status, the lecture, exam mode),
+	 *  for tests and diagnostics. Absent for Ask. */
+	sectionData?: { skills: SessionSkill[]; grounding: CourseSectionGrounding };
 } | undefined {
-	const link = stores.chatStore.getChat(chatId)?.course;
+	const record = stores.chatStore.getChat(chatId);
+	const link = record?.course;
 	if (!link) return undefined;
 	const course = stores.courseStore.getCourse(link.courseId);
 	// Ask (2026-11-25): the course's name only. No skills, no evidence read, no exam line (nothing here is paced).
@@ -1869,12 +2104,30 @@ export function courseForTurn(
 	const conditions = course && link.mode !== "placement" ? sessionConditionsOf(course, target) : undefined;
 	// the course section's one source of truth for the conditions: the target's own, else the class's, else (absent)
 	// DEFAULT_FORMAT, which the section names as the default
-	const grounding = { ...(conditions ? { conditions } : {}), ...(target ? { target: target.title } : {}) };
+	// lectures first (2026-12-11): each skill's tier and status, the lecture the session is filed under, and exam mode
+	const lf = course && course.skills.length > 0 ? lectureFocusOf(course, partitionOf(course, { ...ctx, timeZone: learnerTimeZone(chatId) }), { ...ctx, timeZone: learnerTimeZone(chatId) }) : undefined;
+	const walk = link.mode === "learn" && isTopicWalk(link);
+	const walkProgress = link.mode === "learn" && link.lectureWalk ? walkProgressOf(record?.messages ?? [], link) : undefined;
+	const sessionLecture = course && lf && link.lectureId ? sessionLectureOf(course, lf, link.lectureId, link.lectureWalk === true, walkProgress?.done) : undefined;
+	const grounding = {
+		...(conditions ? { conditions } : {}),
+		...(target ? { target: target.title } : {}),
+		...(sessionLecture ? { lecture: sessionLecture } : {}),
+		...(lf?.focus.mode === "exam" && lf.focus.daysLeft !== undefined ? { examModeDaysLeft: lf.focus.daysLeft } : {}),
+	};
 	// CR1 review fix 9: a check's cross-class wording only when the skill comes from another class
 	const otherClass = link.mode === "check" && course ? new Set(partitionOf(course, ctx).contextCheck) : undefined;
 	const skills = link.skillIds.filter((id) => ctx.skills.has(id)).map((id) => {
 		const depth = depths.get(id);
-		const base = { ...sessionSkill(id, ctx), ...(depth ? { depth } : {}), ...(otherClass?.has(id) ? { fromOtherClass: true } : {}) };
+		const tier = lf?.tierOf(id);
+		const status = lf?.statusOf(id);
+		const base = {
+			...sessionSkill(id, ctx),
+			...(depth ? { depth } : {}),
+			...(otherClass?.has(id) ? { fromOtherClass: true } : {}),
+			...(tier && tier !== "unweighed" ? { tier } : {}),
+			...(status ? { status } : {}),
+		};
 		if (link.mode !== "placement") return base;
 		const requires = (ctx.skills.get(id)?.requires ?? []).filter((r) => idSet.has(r));
 		return {
@@ -1889,11 +2142,14 @@ export function courseForTurn(
 	const recentSolved = link.mode === "practice" || link.mode === "review" ? recentSolvedForSession(courseProblems, link.skillIds) : [];
 	const nameOf = (id: string) => ctx.skills.get(id)?.name ?? id;
 	// WP5: a Learn session, or a Practice session on one skill, is told the vocabulary its skill owes
-	const vocabSkill = (link.mode === "learn" || (link.mode === "practice" && skills.length === 1)) ? skills[0] : undefined;
+	// lectures first: a lecture walk's current topic (its first not finished) is the lesson's skill this turn
+	const current = walk ? (skills.find((s) => s.id === walkProgress?.next) ?? skills.at(-1)) : skills[0];
+	const vocabSkill = (link.mode === "learn" || (link.mode === "practice" && skills.length === 1)) ? current : undefined;
 	// the finish refusal is a setting, off by default, read as the turn's agent is built: a change applies from the next turn
 	const refuseFinish = link.mode === "learn" && vocabSkill !== undefined && refuseFinishSetting();
 	const vocabulary = course && vocabSkill ? sessionVocabulary(course, chatId, { id: vocabSkill.id, name: vocabSkill.name }, link.mode, link.vocabulary, { refuseFinish }) : undefined;
-	const coverageParts = vocabulary ? { ...(vocabulary.lesson ? { vocabulary: vocabulary.lesson } : {}), conceptIds: vocabulary.known } : {};
+	const lessonVocabulary = vocabulary?.lesson && walk && vocabSkill ? { ...vocabulary.lesson, skillId: vocabSkill.id } : vocabulary?.lesson;
+	const coverageParts = vocabulary ? { ...(lessonVocabulary ? { vocabulary: lessonVocabulary } : {}), conceptIds: vocabulary.known } : {};
 	// class redesign phase 1: where the class's files teach each skill (the section has the session read them first)
 	const sources = course && link.mode !== "placement" ? skillSourcesOf(course, lectureFiles(course.id), link.skillIds) : undefined;
 	const grounded = sources ? skills.map((s) => (sources.has(s.id) ? { ...s, sources: sources.get(s.id)! } : s)) : skills;
@@ -1927,13 +2183,16 @@ export function courseForTurn(
 			? assessmentWhen(nextAssessment(courseAssessments(course), ctx.now, learnerTimeZone(chatId)), ctx.now, learnerTimeZone(chatId))
 			: sessionExamLine(course, link.skillIds, target, ctx.now, learnerTimeZone(chatId));
 	// a lesson's one skill: the final problem is graded for it (core/final-problem.ts)
-	const lessonSkill = skills[0] ? { id: skills[0].id, name: skills[0].name } : undefined;
+	// (a lecture walk: its current topic)
+	const lessonSkill = current ? { id: current.id, name: current.name } : undefined;
 	// the learned prerequisites of the lesson's skill: what its recall opener may test (core/final-problem.ts)
-	const openerSkills = link.mode === "learn" && skills[0]
-		? (ctx.skills.get(skills[0].id)?.requires ?? []).filter((r) => ctx.skillStates.has(r) && ctx.skills.has(r)).map((r) => ({ id: r, name: ctx.skills.get(r)!.name }))
+	const openerSkills = link.mode === "learn" && current
+		? (ctx.skills.get(current.id)?.requires ?? []).filter((r) => ctx.skillStates.has(r) && ctx.skills.has(r)).map((r) => ({ id: r, name: ctx.skills.get(r)!.name }))
 		: [];
 	const liveDepths = () => liveSessionDepths(chatId);
-	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts, depths: liveDepths };
+	const sectionData = { skills: grounded, grounding };
+	const walkSkills = walk ? skills.map((s) => ({ id: s.id, name: s.name })) : undefined;
+	if (link.mode === "learn") return { section, mode: link.mode, ...(exam ? { exam } : {}), ...(lessonSkill ? { lessonSkill } : {}), ...(openerSkills.length > 0 ? { openerSkills } : {}), ...coverageParts, depths: liveDepths, ...(walkSkills ? { walkSkills } : {}), sectionData };
 	const tags = skills.map((s) => ({ id: s.id, name: s.name }));
 	if (link.mode === "placement") {
 		const placementSkills: PlacementSkillInfo[] = skills.map((s) => ({
@@ -1942,7 +2201,7 @@ export function courseForTurn(
 			requires: s.requires ?? [],
 			priority: placementPriorities?.get(s.id) ?? 1,
 		}));
-		return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, placementSkills };
+		return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, placementSkills, sectionData };
 	}
-	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts, depths: liveDepths };
+	return { section, mode: link.mode, ...(exam ? { exam } : {}), skills: () => tags, ...coverageParts, depths: liveDepths, sectionData };
 }
