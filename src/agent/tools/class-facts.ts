@@ -237,7 +237,8 @@ function lecturesBlock(p: LecturesProgressView | undefined): string {
 		const by = (st: TopicStatus) => l.topics.filter((t) => t.status === st && !t.skipped).map(topicWords);
 		const parts = (["got", "shaky", "not_yet"] as const).map((st) => (by(st).length > 0 ? `${STATUS_WORDS[st]}: ${by(st).join(", ")}` : "")).filter(Boolean);
 		const skipped = l.topics.filter((t) => t.skipped).map((t) => t.name);
-		const sessions = l.sessions.length > 0 ? ` Sessions: ${l.sessions.length} (latest "${l.sessions[0]!.title}", ${l.sessions[0]!.updatedAt.slice(0, 10)}${l.sessions[0]!.finished ? ", finished" : ""}).` : " No session on it yet.";
+		const list = l.sessions ?? [];
+		const sessions = list.length > 0 ? ` Sessions: ${list.length} (latest "${list[0]!.title}", ${list[0]!.updatedAt.slice(0, 10)}${list[0]!.finished ? ", finished" : ""}).` : " No session on it yet.";
 		return `${head}: ${l.counts.got} of ${l.counts.total} topics got${l.tier !== "unweighed" ? ` · ${WEIGHT_TIER_LABELS[l.tier].toLowerCase()}` : ""}. ${parts.join("; ")}${skipped.length > 0 ? `; skipped: ${skipped.join(", ")}` : ""}.${sessions}`;
 	};
 	const other = p.other.topics.length > 0 ? `\nIn no lecture yet: ${p.other.topics.map((t) => `${topicWords(t)} [${STATUS_WORDS[t.status]}]`).join(", ")}.` : "";
@@ -247,12 +248,17 @@ function lecturesBlock(p: LecturesProgressView | undefined): string {
 /** The overview's study focus (lectures first, 2026-12-11): the mode, the one Continue, and the Heaviest gaps. */
 function focusBlock(f: StudyFocusView | undefined): string {
 	if (!f) return "";
-	const mode = f.mode === "exam" ? `Study focus: ${f.assessmentTitle ?? "the next test"} is in ${f.daysLeft} day${f.daysLeft === 1 ? "" : "s"}, so the class works on the heaviest gaps on it first.` : "Study focus: following the lectures in order.";
+	// Astra review, finding 9: "heaviest" only when the class has weights; without them the test's topics come first
+	const mode = f.mode === "exam" ? `Study focus: ${f.assessmentTitle ?? "the next test"} is in ${f.daysLeft} day${f.daysLeft === 1 ? "" : "s"}, so the class works on ${f.weighed ? "the heaviest gaps on it" : "the topics on it"} first.` : "Study focus: following the lectures in order.";
 	const unmapped = f.unmappedTest ? ` (${f.unmappedTest.title} is in ${f.unmappedTest.daysLeft} days, but what it covers is not mapped to skills yet, so the class still follows the lectures.)` : "";
-	const cont = f.continue ? (f.continue.kind === "lecture" ? `Continue: study ${f.continue.label}.` : `Continue: ${f.continue.name}.`) : "Continue: nothing left to learn.";
+	// Astra review, finding 8: the class page's one primary action, in the page's own words, from studyFocus only
+	const c = f.continue;
+	const contWords = c ? (c.text ?? (c.kind === "lecture" ? `Study ${c.label}` : `Learn ${c.name}`)) : "";
+	const cont = c ? `The class page's Continue (its one primary action): ${contWords}${c.kind === "lecture" && c.action === "resume" ? " (reopens the walk already started on it)" : ""}.` : "Continue: nothing left to learn.";
+	const head = f.weighed ? "Heaviest gaps" : "Gaps (no exam weights yet, so in lecture order)";
 	const gaps = f.heaviestGaps.length > 0
-		? `Heaviest gaps:\n${f.heaviestGaps.map((g) => `- ${g.name}${g.tier !== "unweighed" ? ` (${WEIGHT_TIER_LABELS[g.tier].toLowerCase()})` : ""}: ${STATUS_WORDS[g.status]}${g.lectureLabel ? `, ${g.lectureLabel}` : ""}${g.onNextTest ? ", on the next test" : ""}`).join("\n")}`
-		: "Heaviest gaps: none (every examined topic is got).";
+		? `${head}:\n${f.heaviestGaps.map((g) => `- ${g.name}${g.tier !== "unweighed" ? ` (${WEIGHT_TIER_LABELS[g.tier].toLowerCase()})` : ""}: ${STATUS_WORDS[g.status]}${g.lectureLabel ? `, ${g.lectureLabel}` : ""}${g.onNextTest ? ", on the next test" : ""}`).join("\n")}`
+		: `${head}: none (every examined topic is got).`;
 	return [mode + unmapped, cont, gaps, f.weighed ? "" : "The class has no exam weights yet (Read exams on the class page sets them)."].filter(Boolean).join("\n");
 }
 
@@ -895,7 +901,12 @@ export function classFactsTools(port: ClassFactsPort): Record<string, AgentTool<
 								? "On track: every skill placed in the lectures the class has covered is learned."
 								: "On track or behind: unknown (the class position is unknown).",
 						o.upcoming.length > 0 ? `Upcoming:\n${o.upcoming.map((r) => `- ${readinessLine(r, names, titleOf, port.now())}`).join("\n")}` : "Upcoming: no dated quiz or exam.",
-						s.start ? `The most urgent gap: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (start with ${names[s.start.skillId] ?? s.start.skillId}, which it builds on)` : ""}; the class page's Start begins it.` : "",
+						// Astra review, finding 8: with a study focus the page's action is its Continue (below); the gap stays a readiness fact
+						s.start
+							? o.studyFocus
+								? `For readiness, the most urgent not-learned skill: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (it builds on ${names[s.start.skillId] ?? s.start.skillId})` : ""}.`
+								: `The most urgent gap: ${names[s.start.gapId] ?? s.start.gapId}${s.start.skillId !== s.start.gapId ? ` (start with ${names[s.start.skillId] ?? s.start.skillId}, which it builds on)` : ""}; the class page's Start begins it.`
+							: "",
 						s.unplaced > 0 ? `${s.unplaced} skill${s.unplaced === 1 ? " is" : "s are"} not placed in any lecture.` : "",
 						lecturesBlock(o.lecturesProgress),
 						focusBlock(o.studyFocus),

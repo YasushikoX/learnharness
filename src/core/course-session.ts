@@ -193,6 +193,32 @@ export function walkProgressOf(messages: readonly LhMessage[], link: { skillIds:
 	return { done: link.skillIds.filter((s) => finished.has(s)), ...(next ? { next } : {}) };
 }
 
+/**
+ * Which walk topic each message of a lecture walk was about (Astra review, finding 3): the topic in progress when the
+ * message was written, i.e. the first walk topic not finished by an EARLIER message (the finishes mark the topic
+ * boundaries; a message holding a topic's finish is still about that topic). Messages after the walk's last finish, or
+ * of a walk finished by the learner's marker, map to nothing (unknowable: such a proposition belongs to the session
+ * only). Empty for a link that is not a multi-topic walk. Pure.
+ */
+export function walkTopicByMessage(messages: readonly LhMessage[], link: { skillIds: readonly string[]; lectureWalk?: boolean }): Map<string, string> {
+	const out = new Map<string, string>();
+	if (!isTopicWalk(link)) return out;
+	const finishes = lessonFinishesOf(messages, link);
+	const byCall = new Map(finishes.filter((f) => f.callId).map((f) => [f.callId!, f.skillIds]));
+	const learnerAt = finishes.find((f) => f.by === "learner")?.at;
+	const done = new Set<string>();
+	for (const m of messages) {
+		if (learnerAt !== undefined && m.timestamp >= learnerAt) break;
+		const active = link.skillIds.find((id) => !done.has(id));
+		if (!active) break;
+		const id = (m as { id?: string }).id;
+		if (id) out.set(id, active);
+		if ((m as { role?: string }).role !== "assistant") continue;
+		for (const b of (m as AssistantMessage).content) if (b.type === "toolCall") for (const s of byCall.get(b.id) ?? []) done.add(s);
+	}
+	return out;
+}
+
 /** The messages after the newest clean finish_lesson (all of them when there is none): the current topic's span in a
  *  lecture walk, whose once-per-lesson checks (the vocabulary refusal) count afresh for each topic. Pure. */
 export function sinceLastLessonFinish<T>(messages: readonly T[]): T[] {
@@ -301,6 +327,30 @@ export interface SessionLecture {
 	/** S1 addition: in a walk, the topics already finished IN THIS SESSION (walk order). Some done = a resume: recap, then
 	 *  the next one not in it. Absent outside a walk. */
 	done?: string[];
+	/** Astra review, finding 6: this turn REOPENS the walk after a break (WALK_RESTART_GAP_MS since the tutor's last
+	 *  message; walkRestarted): only then does the section ask for the resume recap. Every other turn keeps the progress
+	 *  and the next topic's id, and the open question and the learner's answer come first. */
+	restarted?: boolean;
+	/** Astra review, finding 4: the lecture is no longer on the class's schedule; this map was rebuilt from the session
+	 *  itself (its title and its topics in order), so the walk still goes on where it stopped. */
+	gone?: boolean;
+}
+
+/** How long a lecture walk must have been left before a new message reopens it (a restart: the recap is asked for). */
+export const WALK_RESTART_GAP_MS = 30 * 60_000;
+
+/**
+ * Is this turn a RESTART of the session (Astra review, finding 6)? The stored record holds the turn's own input at its
+ * end (write-ahead); it restarts when the tutor has spoken before and that input came more than `gapMs` after the
+ * tutor's last message (the learner came back to it later). A reply in the flow of the lesson is not a restart. Pure.
+ */
+export function walkRestarted(messages: readonly LhMessage[], gapMs = WALK_RESTART_GAP_MS): boolean {
+	const last = messages.at(-1);
+	if (!last || (last as { role?: string }).role === "assistant") return false;
+	for (let i = messages.length - 2; i >= 0; i--) {
+		if ((messages[i] as { role?: string }).role === "assistant") return last.timestamp - messages[i]!.timestamp > gapMs;
+	}
+	return false;
 }
 
 /** The target-assessment facts a course section renders (class redesign phase 1; server/courses.ts sessionTargetOf /
@@ -608,11 +658,18 @@ export function coursePromptSection(
 				`- Once they have shown it, wrap up in two or three sentences, call \`${FINISH_SESSION_TOOL}\`, and pose nothing more. If a problem reveals a real gap, say so plainly and recommend a Learn session on the skill instead of stretching this one.`,
 			);
 		} else {
+			// Astra review, finding 7: the order is the one the session was built in (weighted: heavier first, shaky ones
+			// leading their weight; never "the first is the strong warm-up"), and a heavy skill's planned re-check is part of
+			// the finish condition, apart from the optional retest after a taught problem
+			const heavy = skills.filter((s) => s.tier === "heavy");
+			const weighted = skills.some((s) => s.tier !== undefined && s.tier !== "unweighed");
 			body.push(
-				"This is a REVIEW session: the skills below were chosen because they need work (the weakest, one not practiced for a long time) and the first is one the learner is strong on, to start warm. Together they ARE the session; do not add skills or extra problems" +
-						(skills.some((s) => s.tier === "heavy") ? " (the one exception: the re-check a heavy skill gets under EXAM WEIGHT)." : "."),
+				`This is a REVIEW session: the skills below were chosen because they need work (the weakest, one not practiced for a long time, and one the learner is strong on, for morale). They are listed in the order to test them: ${weighted ? "heavier on the exam first, the shaky ones leading their weight, mixed" : "mixed, the shaky ones first"}. Together they ARE the session; do not add skills or extra problems` +
+					(heavy.length > 0 ? " (the one exception: the planned re-check each heavy skill gets under EXAM WEIGHT)." : "."),
 				"Test every listed skill in the order listed with a fresh problem, a new surface and never a repeat. At difficulty Short that is one problem per skill; at a higher difficulty group the skills, in order, into problems of the size the difficulty section sets.",
-				`When every skill has been tested (and at most one retest after a taught problem), wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`,
+				heavy.length > 0
+					? `The session is done when (1) every skill has been tested AND (2) each heavy skill's planned re-check has been posed and answered (${heavy.map((s) => s.name).join(", ")}: a fresh exam-style variant, after the other skills). The re-checks are part of the session, not optional. Apart from them, at most one retest after a taught problem. Then wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`
+					: `When every skill has been tested (and at most one retest after a taught problem), wrap up in a few sentences and call \`${FINISH_SESSION_TOOL}\`.`,
 			);
 		}
 		body.push("", ...weightBlock(mode, skills), "", ...examModeBlock(mode, grounding), "", ...practiceGroundingLines(skills, grounding.conditions, grounding.target));

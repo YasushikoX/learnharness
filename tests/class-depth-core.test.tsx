@@ -92,7 +92,11 @@ describe("the depth overlay read and written (core/depth-data.ts)", () => {
 
 	it("resolve order: the assessment override, then the class, then the default (memorization: recall; otherwise apply)", () => {
 		const course = { skillDepths: { sk_a: sd("derive", "learner") }, material: "reasoning" as const };
-		assert.equal(resolveDepth(course, "sk_a", { skillDepths: { sk_a: sd("recall", "exams") } }).from, "assessment");
+		// depth ruling (lectures first, 2026-12-11): an exams/estimated override never lowers the class depth (over-teach);
+		// the learner's own override on the test wins even when shallower
+		assert.equal(resolveDepth(course, "sk_a", { skillDepths: { sk_a: sd("recall", "exams") } }).from, "class");
+		assert.equal(resolveDepth(course, "sk_a", { skillDepths: { sk_a: sd("recall", "learner") } }).from, "assessment");
+		assert.equal(resolveDepth({ material: "reasoning" as const }, "sk_b", { skillDepths: { sk_b: sd("derive", "exams") } }).from, "assessment");
 		assert.deepEqual(resolveDepth(course, "sk_a"), { depth: "derive", source: "learner", from: "class" });
 		assert.deepEqual(resolveDepth(course, "sk_b"), { depth: "apply", source: "estimated", from: "default" });
 		assert.equal(resolveDepth({ material: "memorization" }, "sk_b").depth, "recall");

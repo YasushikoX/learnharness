@@ -739,7 +739,9 @@ describe("Short question edits everything about the class", () => {
 		assert.match(text, /The learner has learned what Lecture 1 covers\./);
 		assert.match(text, /Behind: 2 skills from lectures the class has covered are not learned: Poles, Bode\./);
 		assert.match(text, /- Quiz 3 \(quiz\) · \w{3} \d{1,2} \w{3} \d{4} · in 2 days · needs 3 skills: 1 learned \(Laplace\), 2 not yet: Poles \(Lecture 2\), Bode \(Lecture 3\)\./);
-		assert.match(text, /The most urgent gap: Poles; the class page's Start begins it\./);
+		// Astra review, finding 8: with a study focus the action claim is the page's Continue; the gap is a readiness fact
+		assert.match(text, /For readiness, the most urgent not-learned skill: Poles\./);
+		assert.doesNotMatch(text, /the class page's Start begins it/);
 		assert.equal(toolResults(chatId).find((r) => r.toolCallId === "ov1")!.details, null, "read-only: no change card");
 		assert.equal(partShows({ type: "tool-class_overview", state: "output-available" }), false);
 		const after = getCourse(courseId);

@@ -429,7 +429,9 @@ describe("builder call 2 (revised): a topic needs the deeper of the class's dept
 		const ta = topicOf(courseId, l5, 0);
 		const tb = topicOf(courseId, l5, 1);
 		assert.deepEqual([ta.depthNeeded, ta.depthShown, ta.status], ["derive", "apply", "shaky"], "needs X · shown Y reads the deeper need");
-		assert.equal(tb.depthNeeded, "derive", "ties and shallower overrides go deeper: the class's derive stands");
+		// depth ruling (2026-12-11): the override here is the LEARNER's own (setSkillDepths), so it wins even when shallower;
+		// an exams/estimated shallower override never lowers the class's (tests/lecture-astra-fixes.test.ts)
+		assert.equal(tb.depthNeeded, "recognize", "the learner's own shallower choice on the test wins");
 		const f = courses.courseView(courseId)!.studyFocus!;
 		assert.ok(f.heaviestGaps.some((g) => g.skillId === a), "A is a gap again");
 		const walk = walkOf(courseId, l5);

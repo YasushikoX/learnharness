@@ -231,7 +231,9 @@ describe("a walk finishes topic by topic", () => {
 		assert.deepEqual([lecture.id, lecture.label, lecture.title, lecture.walk, lecture.done], [l5, "Lecture 5", "Diagonalization", true, [a]]);
 		assert.deepEqual(lecture.topics.map((x) => [x.skillId, x.status, x.tier]), [[a, "got", "light"], [b, "not_yet", "heavy"], [c, "not_yet", "light"]]);
 		// S2 renders the resume from S1's `done` (the one field): recap, then the next open topic
-		assert.match(turn.section, /RESUMED: this walk was started earlier\. Finished in it already \(1 of 3\): Eigenvectors\..*go straight on with the next unfinished topic: Characteristic polynomial/);
+		// (Astra review, finding 6: the next turn right after a finish keeps progress and the next id, with no resume recap)
+		assert.match(turn.section, /PROGRESS: 1 of 3 topics finished in this walk \(Eigenvectors\)\. The topic in progress is Characteristic polynomial/);
+		assert.doesNotMatch(turn.section, /RESUMED after a break/);
 		// a later finish naming an already finished topic does not count twice; the next two finish the walk
 		append(chatId, [...topicFinish("f1b", a, [a, b, c]), ...topicFinish("f2", b, [a, b, c]), ...topicFinish("f3", c, [a, b, c])]);
 		messages = chatStore.getChat(chatId)!.messages;
@@ -354,14 +356,14 @@ describe("the course view, Next up and the course section", () => {
 		let view = courses.courseView(courseId)!;
 		assert.deepEqual(view.lecturesProgress!.lectures.map((l) => [l.label, l.counts.total, l.tier, l.classCovered]), [["Lecture 5", 3, "heavy", true], ["Lecture 6", 1, "light", false]]);
 		assert.equal(view.studyFocus!.mode, "lectures");
-		assert.deepEqual(view.studyFocus!.continue, { kind: "lecture", lectureId: l5, label: "Lecture 5", skillId: a });
+		assert.deepEqual(view.studyFocus!.continue, { kind: "lecture", lectureId: l5, label: "Lecture 5", skillId: a, action: "study", text: "Study Lecture 5: Diagonalization" });
 		assert.deepEqual(view.nextUp, [b, a, d], "lecture order, the heavy topic first within lecture 5; c is locked; d is lecture 6");
 		assert.deepEqual(view.studyFocus!.heaviestGaps.map((g) => g.skillId), [b, a, c, d]);
 		// a midterm on d in 9 days: exam mode, d first
 		assess.createAssessment(courseId, { kind: "midterm", title: "Midterm", date: inDays(9), skillIds: [d] });
 		view = courses.courseView(courseId)!;
 		assert.deepEqual([view.studyFocus!.mode, view.studyFocus!.assessmentTitle, view.studyFocus!.daysLeft], ["exam", "Midterm", 9]);
-		assert.deepEqual(view.studyFocus!.continue, { kind: "skill", skillId: d, name: "Spectral theorem", lectureId: view.lecturesProgress!.lectures[1]!.lectureId });
+		assert.deepEqual(view.studyFocus!.continue, { kind: "skill", skillId: d, name: "Spectral theorem", lectureId: view.lecturesProgress!.lectures[1]!.lectureId, action: "learn", tier: "light", text: "Learn Spectral theorem" });
 		assert.equal(view.nextUp[0], d);
 		assert.equal(view.plan.lessons[0], d, "Today follows");
 		// the section of a practice session on d: tiers, statuses and exam mode
@@ -404,6 +406,6 @@ describe("the course view, Next up and the course section", () => {
 		const text = out.content[0]!.text;
 		assert.match(text, /Lectures \(in order\):\n- \[[^\]]+\] Lecture 5: Diagonalization \(\d{4}-\d{2}-\d{2}\) \[the class is here\]: 1 of 3 topics got · heavy on exam\. got: Eigenvectors \(light\); not yet: Characteristic polynomial \(heavy on exam\), Diagonalize \(light\)\. Sessions: 1 \(latest "Lecture 5: Diagonalization"/);
 		assert.match(text, /- \[[^\]]+\] Lecture 6: Spectral theorem \([^)]+\): 0 of 1 topics got · light\. not yet: Spectral theorem \(light\)\. No session on it yet\./);
-		assert.match(text, /Study focus: following the lectures in order\.\nContinue: study Lecture 5\.\nHeaviest gaps:\n- Characteristic polynomial \(heavy on exam\): not yet, Lecture 5/);
+		assert.match(text, /Study focus: following the lectures in order\.\nThe class page's Continue \(its one primary action\): Resume Lecture 5: Diagonalization \(reopens the walk already started on it\)\.\nHeaviest gaps:\n- Characteristic polynomial \(heavy on exam\): not yet, Lecture 5/);
 	});
 });

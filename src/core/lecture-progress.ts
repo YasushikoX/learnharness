@@ -105,8 +105,11 @@ export interface LectureProgress {
 	counts: { got: number; shaky: number; notYet: number; total: number };
 	/** The heaviest topic's tier: how much this lecture matters on the exam. */
 	tier: WeightTier;
-	/** Sessions about this lecture, newest first. */
-	sessions: LectureSessionRef[];
+	/** Sessions about this lecture, newest first. The builder always fills it; the class page's payload sends
+	 *  `sessionIds` instead (compactLecturesProgress: the rows are the course view's flat `sessions`, sent once). */
+	sessions?: LectureSessionRef[];
+	/** Astra review, finding 12: the ids of `sessions` (newest first), resolved against the course view's `sessions`. */
+	sessionIds?: string[];
 	/** Free-text topics from the syllabus/learner, kept for lectures that have no linked skills yet. */
 	topicsText?: string;
 	/** Files of the lecture (material ids). */
@@ -118,8 +121,13 @@ export interface LecturesProgressView {
 	/** Timeline order (by number, then date, as core/lectures.ts orders them). */
 	lectures: LectureProgress[];
 	/** Topics no lecture teaches yet ("Other topics") and sessions filed under no lecture ("Other sessions"). */
-	other: { topics: TopicProgress[]; sessions: LectureSessionRef[] };
+	other: { topics: TopicProgress[]; sessions?: LectureSessionRef[]; sessionIds?: string[] };
 }
+
+/** What Continue does (Astra review, findings 1, 2; manager notes 1, 3): a lecture is studied as a walk, or its
+ *  unfinished walk resumed (that chat opened; never a second walk); a topic is learned, relearned (learned or shown but
+ *  short of the depth it needs) or practised (learned, but due, fading, doubted or missed). */
+export type ContinueAction = "study" | "resume" | "learn" | "relearn" | "practice";
 
 /** One row of the Heaviest gaps list. */
 export interface HeavyGap {
@@ -148,7 +156,10 @@ export interface StudyFocusView {
 	 * (`skillId` = its first not-got topic, for the per-topic fallback).
 	 * exam mode: the top heavy gap's skill (startFor: its first startable prerequisite when it cannot start), with its lecture.
 	 */
-	continue: { kind: "lecture"; lectureId: string; label: string; skillId?: string } | { kind: "skill"; skillId: string; name: string; lectureId?: string } | null;
+	continue:
+		| { kind: "lecture"; lectureId: string; label: string; skillId?: string; action?: "study" | "resume"; chatId?: string; text?: string }
+		| { kind: "skill"; skillId: string; name: string; lectureId?: string; action?: "learn" | "relearn" | "practice"; tier?: WeightTier; text?: string }
+		| null;
 	/** Examined topics not got, heaviest first (exam mode: only the test's scope first), at most HEAVIEST_GAPS_MAX. */
 	heaviestGaps: HeavyGap[];
 	/** The class has any weights (else the page hides weight labels and says Read exams has not run). */
@@ -237,6 +248,53 @@ export function lectureLabel(l: Pick<LectureView, "n" | "title" | "date">): stri
 	return l.date ?? l.title;
 }
 
+/** A lecture's name for rows, buttons and Continue: "Lecture 5: Diagonalization"; a title that already starts with the
+ *  label ("Lecture 5: …", "L5 …", "Week 3 …") is not repeated. Pure. */
+export function lectureDisplayName(l: Pick<LectureProgress, "label" | "title">): string {
+	const title = l.title.trim();
+	if (!title) return l.label;
+	if (!l.label || title.toLowerCase().startsWith(l.label.toLowerCase()) || /^(lecture|l|week)\s*\d/i.test(title)) return title;
+	return `${l.label}: ${title}`;
+}
+
+/** The walk the learner can pick up again on a lecture: its newest walk that is not finished. Pure. */
+export function resumableWalkOf(sessions: readonly LectureSessionRef[] | undefined): LectureSessionRef | undefined {
+	return sessions?.find((s) => s.walk && !s.finished);
+}
+
+/** What studying a topic next means (ContinueAction): not yet → learn; shaky and short of its needed depth → relearn
+ *  (the row's "Learn again"); shaky otherwise (due, fading, doubted, a missed problem) → practice. Pure. */
+export function topicAction(t: Pick<TopicProgress, "status" | "depthNeeded" | "depthShown">): "learn" | "relearn" | "practice" {
+	if (t.status === "not_yet") return "learn";
+	const deepEnough = t.depthNeeded === undefined || (t.depthShown !== undefined && certifies(t.depthShown, t.depthNeeded));
+	return deepEnough ? "practice" : "relearn";
+}
+
+const ACTION_VERB: Record<ContinueAction, string> = { study: "Study", resume: "Resume", learn: "Learn", relearn: "Relearn", practice: "Practice" };
+
+/** Continue's words: "Resume Lecture 3: Glycolysis", "Study Lecture 3: …", "Practice Glycolysis", "Learn Spectral
+ *  theorem". The class page, Today and Short question all say it this way. Pure. */
+export function continueText(action: ContinueAction, name: string): string {
+	return `${ACTION_VERB[action]} ${name}`;
+}
+
+/** The class page's payload form of the timeline (Astra review, finding 12): each lecture's sessions as ids into the
+ *  course view's flat `sessions` (sent once), not a second copy of every row. Pure. */
+export function compactLecturesProgress(view: LecturesProgressView): LecturesProgressView {
+	const ids = (list: readonly LectureSessionRef[] | undefined, held: readonly string[] | undefined): string[] => (held ? [...held] : (list ?? []).map((s) => s.id));
+	return {
+		lectures: view.lectures.map(({ sessions, sessionIds, ...l }) => ({ ...l, sessionIds: ids(sessions, sessionIds) })),
+		other: { topics: view.other.topics, sessionIds: ids(view.other.sessions, view.other.sessionIds) },
+	};
+}
+
+/** A lecture's (or "Other"'s) sessions, newest first, from either form: its own rows, else its ids resolved against the
+ *  course view's flat rows (`rows`, converted with `toRef`). Pure. */
+export function sessionsOfGroup<R extends { id: string }>(group: { sessions?: readonly LectureSessionRef[]; sessionIds?: readonly string[] }, rows: ReadonlyMap<string, R>, toRef: (r: R) => LectureSessionRef): LectureSessionRef[] {
+	if (group.sessions) return [...group.sessions];
+	return (group.sessionIds ?? []).flatMap((id) => ((r) => (r ? [toRef(r)] : []))(rows.get(id)));
+}
+
 function topicRow(t: TopicInput, classHasWeights: boolean): TopicProgress {
 	return {
 		skillId: t.id,
@@ -285,8 +343,12 @@ export function lectureProgress(input: LectureProgressInput): LecturesProgressVi
 			skillIds: [...(s.skillIds ?? [])],
 		};
 		const at = lectureOfSession(s, lectureIds, bySkill);
-		if (at) filed.set(at, [...(filed.get(at) ?? []), ref]);
-		else otherSessions.push(ref);
+		if (!at) otherSessions.push(ref);
+		else {
+			const list = filed.get(at);
+			if (list) list.push(ref);
+			else filed.set(at, [ref]);
+		}
 	}
 	const lectures = input.lectures.map((l, i): LectureProgress => {
 		const topics = [...new Set(l.skillIds)].filter((id) => topicById.has(id)).map((id) => topicRow(topicById.get(id)!, input.classHasWeights));
@@ -387,22 +449,30 @@ export function studyFocus(input: StudyFocusInput): StudyFocusView {
 	}));
 	const lectureOf = new Map(ordered.filter((x) => x.lecture).map((x) => [x.t.skillId, x.lecture!]));
 	const nameOf = new Map(ordered.map((x) => [x.t.skillId, x.t.name]));
+	const topicOf = new Map(ordered.map((x) => [x.t.skillId, x.t]));
+	const skillContinue = (id: string): StudyFocusView["continue"] => {
+		const l = lectureOf.get(id);
+		const t = topicOf.get(id);
+		const action = t ? topicAction(t) : "learn";
+		const name = nameOf.get(id) ?? id;
+		return { kind: "skill", skillId: id, name, ...(l ? { lectureId: l.lectureId } : {}), action, ...(t && t.tier !== "unweighed" ? { tier: t.tier } : {}), text: continueText(action, name) };
+	};
 	const lectureContinue = (): StudyFocusView["continue"] => {
 		for (const l of progress.lectures) {
 			const first = walkTopics(l)[0];
-			if (first) return { kind: "lecture", lectureId: l.lectureId, label: l.label, skillId: first };
+			if (!first) continue;
+			// one walk action (manager note 1): an unfinished walk on the lecture is resumed, never started again
+			const resume = resumableWalkOf(l.sessions);
+			const action = resume ? "resume" : "study";
+			return { kind: "lecture", lectureId: l.lectureId, label: l.label, skillId: first, action, ...(resume ? { chatId: resume.id } : {}), text: continueText(action, lectureDisplayName(l)) };
 		}
 		const loose = progress.other.topics.find((t) => !t.skipped && t.status !== "got");
-		return loose ? { kind: "skill", skillId: loose.skillId, name: loose.name } : null;
+		return loose ? skillContinue(loose.skillId) : null;
 	};
 	let cont: StudyFocusView["continue"] = null;
 	if (exam && "scope" in exam) {
 		const top = gaps.find((x) => inScope(x.t.skillId));
-		if (top) {
-			const id = top.t.status === "shaky" ? top.t.skillId : (startFor(top.t.skillId, input) ?? top.t.skillId);
-			const l = lectureOf.get(id);
-			cont = { kind: "skill", skillId: id, name: nameOf.get(id) ?? id, ...(l ? { lectureId: l.lectureId } : {}) };
-		}
+		if (top) cont = skillContinue(top.t.status === "shaky" ? top.t.skillId : (startFor(top.t.skillId, input) ?? top.t.skillId));
 	}
 	cont ??= lectureContinue();
 	const near = exam && "scope" in exam;

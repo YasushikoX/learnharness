@@ -648,12 +648,15 @@ describe("the routes", () => {
 		courses.setCourseExamDate(later.courseId, "2099-12-12");
 		courses.setCourseExamDate(soon.courseId, "2099-01-01");
 		const res = await todayGET();
-		const body = (await res.json()) as { courses: Array<{ courseId: string; title: string; lessons: Array<{ skillId: string }>; reviewDue: number }> };
+		const body = (await res.json()) as { courses: Array<{ courseId: string; title: string; lessons: Array<{ skillId: string }>; reviewDue: number; focus?: { skillId?: string; action: string } }> };
 		const titles = body.courses.map((c) => c.title);
 		assert.ok(titles.indexOf("Soon") >= 0 && titles.indexOf("Soon") < titles.indexOf("Later"), "soonest exam first");
 		const entry = body.courses.find((c) => c.title === "Soon")!;
-		assert.ok(entry.lessons.length >= 1 && entry.lessons.length <= 3);
-		assert.equal(entry.lessons[0]!.skillId, soon.id("a"));
+		// lectures first (Astra review, finding 2): the first thing is the class's one recommendation (its Continue); the
+		// lessons are the next NEW topics after it
+		assert.deepEqual([entry.focus?.skillId, entry.focus?.action], [soon.id("a"), "learn"]);
+		assert.ok(entry.lessons.length <= 3);
+		assert.ok(!entry.lessons.some((l) => l.skillId === soon.id("a")), "Continue's topic is not listed twice");
 		assert.equal(entry.reviewDue, 0);
 	});
 });

@@ -16,7 +16,7 @@ import type { Pace } from "../pace.ts";
 import type { CoursePlan, SkillWeights } from "../exam-plan.ts";
 import type { Assessment, AssessmentEntry, AssessmentProposal, SelfReport, SelfReportEntry } from "../assessments.ts";
 import type { ClassPosition, LectureEntry, StandingView } from "../lectures.ts";
-import type { LecturesProgressView, StudyFocusView } from "../lecture-progress.ts";
+import type { ContinueAction, LecturesProgressView, StudyFocusView, WeightTier } from "../lecture-progress.ts";
 import type { ExtractionStageUsage } from "./chat.ts";
 import type { ClassMaterial, TeachingNoteEntry } from "../class-notes.ts";
 import type { Difficulty } from "../difficulty.ts";
@@ -376,8 +376,14 @@ export interface TodayCourse {
 	/** Reviews due, and how many the next review takes (0 = none due). */
 	reviewDue: number;
 	reviewBatch: number;
-	/** The lessons to take today, in order. */
-	lessons: Array<{ skillId: string; name: string; weight: number }>;
+	/** The NEXT NEW topics to keep pace, in order (the class's recommendation, `focus`, left out when it is one). Lectures
+	 *  first (Astra review): `tier` the resolved weight tier ("unweighed" in a class with no weights; absent from an older
+	 *  server), `lectureId` the lecture that teaches it (a start from Today is filed there). */
+	lessons: Array<{ skillId: string; name: string; weight: number; tier?: WeightTier; lectureId?: string }>;
+	/** Lectures first (Astra review, findings 2, 8): the class's ONE recommendation, the class page's Continue (its words
+	 *  and action: resume a walk's chat, study a lecture, or learn / relearn / practise a topic). Absent from an older
+	 *  server, or when nothing is left to learn. */
+	focus?: { text: string; action: ContinueAction; skillId?: string; lectureId?: string; chatId?: string; tier?: WeightTier };
 }
 
 /** One skill's state in a course view. */

@@ -55,7 +55,9 @@ export function lectureBlock(mode: CourseMode, lecture: SessionLecture | undefin
 	const name = lectureName(lecture);
 	const lines = [`LECTURE: this session is about ${name}${lecture.date ? ` (${lecture.date})` : ""}.`];
 	if (lecture.topicsText?.trim()) lines.push(`The schedule lists its topics as: ${lecture.topicsText.replace(/\s+/g, " ").trim()}`);
-	if (lecture.files.length > 0) {
+	if (lecture.gone) {
+		lines.push(`This lecture is no longer on the class's schedule (it was removed after this session started), so its files are not linked here: find it in the class's files (\`material_search\` for its topics, \`lecture_note_search\` for its notes); each topic's own SOURCES below still hold.`);
+	} else if (lecture.files.length > 0) {
 		lines.push("Its files (ids for `material_read`):", ...lecture.files.map((f) => `- ${f.id} "${f.name}"`));
 	} else {
 		lines.push("No files are linked to this lecture yet: find it in the class's files (`material_search` for its title and topics, `lecture_note_search` for its notes).");
@@ -85,7 +87,7 @@ export function walkProgress(skills: readonly Pick<SessionSkill, "id" | "name">[
  *  the lecture recap, and nothing more. `nextId` (the next topic's skill id) is named so its own finish can copy it. */
 export function walkTopicFinishedText(topic: string, done: number, total: number, next?: string, nextId?: string): string {
 	if (!next || done >= total) {
-		return `Logged: "${topic}" is finished and counts as learned. That was the walk's last topic (${total} of ${total} done): close with a short recap of the lecture and which topics to practise next, heaviest on the exam first, and pose no new question.`;
+		return `Logged: "${topic}" is finished and counts as learned. That was the walk's last topic (${total} of ${total} done): close with a short recap of the lecture and which topics to practise next, heaviest on the exam first (a heavy topic whose later re-check this walk did not reach gets it in Practice: say so in the recap), and pose no new question.`;
 	}
 	return `Logged: "${topic}" is finished and counts as learned (${done} of ${total} done). The walk is NOT over: do not wrap up the lecture. Say the progress in one line and offer the stop point (they can stop here and pick up at "${next}" next time by reopening this session), then go straight on with the next topic, "${next}"${nextId ? ` [${nextId}]` : ""}, unless they say they want to stop.`;
 }
@@ -130,12 +132,20 @@ export function walkLessonLines(courseTitle: string, skills: readonly SessionSki
 	);
 	if (resumed) {
 		const finishedNames = skills.filter((s) => done.has(s.id)).map((s) => s.name);
+		const open = "A question still open in the conversation, and the learner's answer to it, come first: answer or grade that before anything else.";
 		lines.push(
 			"",
+			// every turn: where the walk stands and the open topic's id (its finish_lesson's skillId)
 			next
-				? `RESUMED: this walk was started earlier. Finished in it already (${done.size} of ${total}): ${finishedNames.join(", ")}. Open with a recap of two lines at most (where the walk stands and what the finished topics were), then go straight on with the next unfinished topic: ${next.name}. No opener, no map, and no re-teaching of the finished topics.`
-				: `RESUMED: every topic of this walk is finished (${total} of ${total}). If the end recap has not been given, give it now; pose nothing more.`,
+				? `PROGRESS: ${done.size} of ${total} topics finished in this walk (${finishedNames.join(", ")}). The topic in progress is ${next.name} [${next.id}]: its final problem's finish takes \`skillId\` "${next.id}". No opener, no map, and no re-teaching of the finished topics.`
+				: `PROGRESS: every topic of this walk is finished (${total} of ${total}). If the end recap has not been given, give it now; pose nothing more.`,
 		);
+		if (next && lecture.restarted) {
+			// only when the learner comes back to the walk after a break (Astra review, finding 6)
+			lines.push(`RESUMED after a break: the learner has just come back to this walk. ${open} Then open with a recap of two lines at most (where the walk stands and what the finished topics were), and go on with ${next.name}.`);
+		} else if (next) {
+			lines.push(`Carry on from where the conversation is (no recap: the learner is in the flow of the lesson). ${open}`);
+		}
 	}
 	return lines;
 }
@@ -149,7 +159,7 @@ type RepsMode = "learn" | "walk" | "practice" | "review" | "check";
 const REPS: Record<Exclude<WeightTier, "unweighed">, Record<RepsMode, string>> = {
 	heavy: {
 		learn: `before the final problem, one more exam-style problem on a fresh variant, posed with ${LESSON_CHECK_TOOLS} at the level and in the format the exams set it, unaided first, so the final problem is not their first exam-style try.`,
-		walk: `before its final problem, one more exam-style problem on a fresh variant, posed with ${LESSON_CHECK_TOOLS} at the level and in the format the exams set it, unaided first; and once its finish has gone through, one short re-check of it later in the session, after the next topic (or before the end recap when it is the last): a fresh case, the lesson's check tool.`,
+		walk: `before its final problem, one more exam-style problem on a fresh variant, posed with ${LESSON_CHECK_TOOLS} at the level and in the format the exams set it, unaided first. Its later re-check: when another topic follows it in this walk, one short re-check of it (a fresh case, the lesson's check tool) while that next topic is taught, BEFORE the next topic's final problem; when it is the walk's LAST topic, no question after its finish: its re-check is left to Practice, and the end recap says so.`,
 		practice: "at least two problems in the session, on fresh surfaces and exam-style; the second comes LATER, after other skills, as the re-check. When it is shaky, its first problem comes early.",
 		review: "after its problem, one later re-check in this session once the other skills are tested: a fresh exam-style variant. This re-check is the one extra problem a review allows.",
 		check: "use both problems the check allows, the second exam-style.",

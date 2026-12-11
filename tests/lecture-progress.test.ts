@@ -119,10 +119,10 @@ describe("lectureProgress", () => {
 
 	it("files sessions under their lecture, else their first skill's earliest lecture, else Other; newest first", () => {
 		const p = lectureProgress(course7());
-		const filed = Object.fromEntries(p.lectures.map((l) => [l.lectureId, l.sessions.map((s) => s.id)]));
+		const filed = Object.fromEntries(p.lectures.map((l) => [l.lectureId, l.sessions!.map((s) => s.id)]));
 		assert.deepEqual(filed, { l1: ["s1"], l2: ["s3", "s2"], l3: ["s6"], l4: [] });
-		assert.deepEqual(p.other.sessions.map((s) => s.id), ["s5", "s4"], "a gone lecture's session (skill x is in no lecture) and the placement test");
-		const walk = p.lectures[1]!.sessions.find((s) => s.id === "s2")!;
+		assert.deepEqual(p.other.sessions!.map((s) => s.id), ["s5", "s4"], "a gone lecture's session (skill x is in no lecture) and the placement test");
+		const walk = p.lectures[1]!.sessions!.find((s) => s.id === "s2")!;
 		assert.deepEqual([walk.walk, walk.skillIds], [true, ["c", "d"]]);
 		// c is taught in l2 and l3: the earliest wins
 		assert.equal(lectureOfSession({ mode: "practice", skillIds: ["c"] }, new Set(["l2", "l3"]), new Map([["c", ["l2", "l3"]]])), "l2");
@@ -169,7 +169,7 @@ describe("studyFocus", () => {
 	it("lectures mode: Continue walks the first lecture with a topic not got; Heaviest gaps weight first, shaky before not yet", () => {
 		const f = studyFocus(base());
 		assert.equal(f.mode, "lectures");
-		assert.deepEqual(f.continue, { kind: "lecture", lectureId: "l1", label: "Lecture 1", skillId: "b" });
+		assert.deepEqual(f.continue, { kind: "lecture", lectureId: "l1", label: "Lecture 1", skillId: "b", action: "study", text: "Study Lecture 1: Vectors" });
 		// b (3, shaky) and x (3, not yet, unplaced) tie on weight: shaky first; c (2); d is weight 0, e skipped: out
 		assert.deepEqual(f.heaviestGaps.map((g) => [g.skillId, g.tier, g.status, g.lectureLabel ?? null, g.onNextTest]), [
 			["b", "heavy", "shaky", "Lecture 1", false],
@@ -183,7 +183,7 @@ describe("studyFocus", () => {
 		const at14 = studyFocus({ ...base(), next: mid({ skillIds: ["c", "x"] }), daysLeft: EXAM_MODE_DAYS });
 		assert.deepEqual([at14.mode, at14.assessmentId, at14.assessmentTitle, at14.daysLeft], ["exam", "as_mid", "Midterm", 14]);
 		assert.deepEqual(at14.heaviestGaps.map((g) => [g.skillId, g.onNextTest]), [["x", true], ["c", true], ["b", false]]);
-		assert.deepEqual(at14.continue, { kind: "skill", skillId: "x", name: "X" });
+		assert.deepEqual(at14.continue, { kind: "skill", skillId: "x", name: "X", action: "learn", tier: "heavy", text: "Learn X" });
 		const at15 = studyFocus({ ...base(), next: mid({ skillIds: ["c", "x"] }), daysLeft: 15 });
 		assert.equal(at15.mode, "lectures");
 		assert.equal(at15.assessmentId, undefined);
@@ -195,13 +195,13 @@ describe("studyFocus", () => {
 		assert.equal(f.mode, "exam");
 		assert.deepEqual(f.heaviestGaps.map((g) => g.skillId), ["b", "x", "c"], "d is weight 0: not examined, not a gap");
 		// nothing on the test is an examined gap: Continue falls back to the lectures
-		assert.deepEqual(f.continue, { kind: "lecture", lectureId: "l1", label: "Lecture 1", skillId: "b" });
+		assert.deepEqual(f.continue, { kind: "lecture", lectureId: "l1", label: "Lecture 1", skillId: "b", action: "study", text: "Study Lecture 1: Vectors" });
 		const g = studyFocus({ ...base(), next: mid({ allSkills: true }), daysLeft: 3, startable: new Set(["c"]) });
-		assert.deepEqual(g.continue, { kind: "skill", skillId: "b", name: "B", lectureId: "l1" }, "a shaky top gap is itself (practice it)");
+		assert.deepEqual(g.continue, { kind: "skill", skillId: "b", name: "B", lectureId: "l1", action: "practice", tier: "heavy", text: "Practice B" }, "a shaky top gap is itself (practice it)");
 		const input = course7();
 		input.topics = input.topics.map((t) => (t.id === "b" ? { ...t, needsReview: false } : t.id === "x" ? { ...t, weight: 1 } : t));
 		const locked = studyFocus({ ...base(), progress: lectureProgress(input), next: mid({ skillIds: ["c", "x"] }), daysLeft: 3, skills: skills.map((s) => (s.id === "a" ? { ...s, learned: false } : s)), startable: new Set(["a", "e", "x"]) });
-		assert.deepEqual(locked.continue, { kind: "skill", skillId: "a", name: "A", lectureId: "l1" }, "c (heaviest on the test) is locked behind a");
+		assert.deepEqual(locked.continue, { kind: "skill", skillId: "a", name: "A", lectureId: "l1", action: "practice", tier: "light", text: "Practice A" }, "c (heaviest on the test) is locked behind a (a's own row says shaky here: practise it)");
 	});
 
 	it("an unmapped test near: stays in lectures mode and says why", () => {

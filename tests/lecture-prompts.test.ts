@@ -111,13 +111,20 @@ describe("the lecture walk", () => {
 		assert.match(text, /Some of these depths are estimates/);
 		assert.match(text, /QUESTION FORMAT/);
 	});
-	it("a resumed walk: a 2-line recap, then the next unfinished topic; no map, no opener", () => {
+	it("a walk with a finished topic: progress and the next id every turn; the 2-line recap only on a restart (Astra review, finding 6)", () => {
 		const text = section({ ...walk, done: ["sk_diag"] });
-		assert.match(text, /RESUMED: .*Finished in it already \(1 of 2\): SK_DIAG\. Open with a recap of two lines at most/);
-		assert.match(text, /go straight on with the next unfinished topic: SK_POW/);
+		assert.match(text, /PROGRESS: 1 of 2 topics finished in this walk \(SK_DIAG\)\. The topic in progress is SK_POW \[sk_pow\]: its final problem's finish takes `skillId` "sk_pow"/);
+		assert.match(text, /no recap: the learner is in the flow of the lesson/);
+		assert.match(text, /A question still open in the conversation, and the learner's answer to it, come first/);
+		assert.doesNotMatch(text, /RESUMED/);
+		assert.doesNotMatch(text, /recap of two lines/);
 		assert.match(text, /1\. \[sk_diag\] .*FINISHED in this session/);
 		assert.doesNotMatch(text, /OPEN with a short map/);
 		assert.doesNotMatch(text, /OPENER: once/);
+		const restarted = section({ ...walk, done: ["sk_diag"], restarted: true });
+		assert.match(restarted, /RESUMED after a break: .*A question still open .* come first.*Then open with a recap of two lines at most.*go on with SK_POW/);
+		assert.match(restarted, /PROGRESS: 1 of 2/);
+		assert.doesNotMatch(restarted, /OPEN with a short map/);
 	});
 	it("a walk with every topic finished asks only for the end recap", () => {
 		assert.match(section({ ...walk, done: ["sk_diag", "sk_pow"] }), /every topic of this walk is finished \(2 of 2\)/);
@@ -154,7 +161,7 @@ describe("weight reps", () => {
 		}
 		assert.match(coursePromptSection("practice", "LA", skills), /HEAVY: at least two problems .*the second comes LATER, after other skills, as the re-check/);
 		assert.match(coursePromptSection("review", "LA", skills), /HEAVY: after its problem, one later re-check/);
-		assert.match(coursePromptSection("review", "LA", skills), /the one exception: the re-check a heavy skill gets under EXAM WEIGHT/);
+		assert.match(coursePromptSection("review", "LA", skills), /the one exception: the planned re-check each heavy skill gets under EXAM WEIGHT/);
 	});
 	it("a heavy lesson gets one more exam-style problem on a fresh variant; its skill line says the tier", () => {
 		const text = coursePromptSection("learn", "LA", [sk("sk_h", { tier: "heavy", depth: apply })]);
@@ -163,7 +170,9 @@ describe("weight reps", () => {
 	});
 	it("a heavy walk topic gets a later re-check", () => {
 		const text = coursePromptSection("learn", "LA", WALK_SKILLS, false, [], [], undefined, { lecture: walk });
-		assert.match(text, /HEAVY: .*one short re-check of it later in the session/);
+		// Astra review, finding 5: the extra rep before the final problem; the later re-check during the next topic, and none
+		// after the walk's last finish (left to Practice, said in the recap)
+		assert.match(text, /HEAVY: before its final problem, one more exam-style problem.*while that next topic is taught, BEFORE the next topic's final problem; when it is the walk's LAST topic, no question after its finish: its re-check is left to Practice, and the end recap says so/);
 		assert.match(text, /LIGHT: taught in full at its required depth/);
 	});
 	it("light (and not examined) wording never skips, shortens or shallows", () => {
