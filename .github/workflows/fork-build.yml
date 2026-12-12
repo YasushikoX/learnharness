@@ -146,9 +146,11 @@ jobs:
           # The app icon is an Icon Composer document (build/icon.icon), which only Xcode 26's actool
           # compiles. A machine with the command line tools alone uses the classic icon instead.
           icon=()
-          # GitHub's macOS runner may default to an older Xcode: switch to an Xcode 26 when one is installed.
+          # GitHub's macOS runner may default to an older Xcode: switch to an installed Xcode 26 only on macOS 26 or
+          # later (on macOS 15 its actool crashes: it needs macOS 26 system frameworks, build 8 run 48902521771).
+          os_major=$(sw_vers -productVersion | cut -d. -f1)
           x26=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode-26*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$x26" ]; then sudo xcode-select -s "$x26/Contents/Developer" || true; fi
+          if [ -n "$x26" ] && [ "$os_major" -ge 26 ]; then sudo xcode-select -s "$x26/Contents/Developer" || true; fi
           actool_major=$(xcrun actool --version 2>/dev/null | awk '/short-bundle-version/{getline; gsub(/[^0-9.]/,""); split($0,v,"."); print v[1]; exit}' || true)
           if [ -z "$actool_major" ] || [ "$actool_major" -lt 26 ]; then
             echo "::notice::No actool 26 here (found '${actool_major:-none}'): packaging with build/icon.icns"
